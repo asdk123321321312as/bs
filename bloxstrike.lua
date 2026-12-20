@@ -1,6 +1,6 @@
 --[[ KittenScript v2 — Blox Strike
       FOV · Стены · Смоки · Флешки · FPS · BHop · Air Strafe · High Jump · Aimbot · Скины
-      Меню: RightShift
+      Меню: RightShift -- хуй
 ]]
 
 local Players = game:GetService("Players")
