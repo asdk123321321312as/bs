@@ -1,5 +1,5 @@
 --[[  KittenScript for Blox Strike
-      Camera FOV · Wall Transparency · FPS Boost · BunnyHop + Air Control · High Jump · Aimbot · SkinChanger · Kino
+      Camera FOV · Camera Smooth · Wall Transparency · FPS Boost · BunnyHop + Air Control · High Jump · Aimbot · SkinChanger
       Toggle menu: RightShift
 ]]
 
@@ -409,7 +409,6 @@ local visualPage = addTab("Visuals", "◈")
 local movePage = addTab("Movement", "⇅")
 local combatPage = addTab("Combat", "✧")
 local skinPage = addTab("Skins", "✦")
-local cinemaPage = addTab("Kino", "◉")
 
 ---------------------------------------------------------------------------
 -- Элементы UI
@@ -922,7 +921,7 @@ local function makeSubTabs(host, names)
 end
 
 ---------------------------------------------------------------------------
--- FOV
+-- FOV + камера
 ---------------------------------------------------------------------------
 local Fov = { Enabled = false, Value = 90, Original = nil }
 local fovToggle, fovSlider
@@ -942,6 +941,9 @@ local function isScoped()
 	return false
 end
 
+local Cam = { Smooth = 0.3, Bob = 0.3, Roll = 0.25 }
+local smoothCF = nil
+
 do
 	section(visualPage, "Камера")
 	fovToggle = makeToggle(visualPage, "Включить FOV", false, function(v)
@@ -958,6 +960,18 @@ do
 		Fov.Value = v
 		Persist.queue()
 	end)
+	makeSlider(visualPage, "Плавность", 0, 90, 30, "%", function(v)
+		Cam.Smooth = v / 100
+		Persist.queue()
+	end)
+	makeSlider(visualPage, "Покачивание", 0, 100, 30, "%", function(v)
+		Cam.Bob = v / 100
+		Persist.queue()
+	end)
+	makeSlider(visualPage, "Крен на стрейфе", 0, 100, 25, "%", function(v)
+		Cam.Roll = v / 100
+		Persist.queue()
+	end)
 
 	bind(RunService.RenderStepped, function()
 		local camera = workspace.CurrentCamera
@@ -969,6 +983,40 @@ do
 		end
 	end)
 end
+
+RunService:BindToRenderStep("KittenCam", Enum.RenderPriority.Camera.Value + 2, function(dt)
+	if Cam.Smooth <= 0 and Cam.Bob <= 0 and Cam.Roll <= 0 then
+		smoothCF = nil
+		return
+	end
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+	local target = camera.CFrame
+	if not smoothCF then smoothCF = target end
+	if Cam.Smooth > 0 then
+		local alpha = clamp((1 - Cam.Smooth) * dt * 22, 0.03, 1)
+		smoothCF = smoothCF:Lerp(target, alpha)
+	else
+		smoothCF = target
+	end
+	local cf = smoothCF
+	if Cam.Bob > 0 then
+		local t = os.clock()
+		cf = cf * CFrame.new(
+			math.cos(t * 3.4) * 0.014 * Cam.Bob,
+			math.sin(t * 6.8) * 0.02 * Cam.Bob,
+			0
+		)
+	end
+	if Cam.Roll > 0 then
+		local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if humanoid and humanoid.MoveDirection.Magnitude > 0.05 then
+			local side = camera.CFrame.RightVector:Dot(humanoid.MoveDirection)
+			cf = cf * CFrame.Angles(0, 0, -side * math.rad(3.5) * Cam.Roll)
+		end
+	end
+	camera.CFrame = cf
+end)
 
 ---------------------------------------------------------------------------
 -- Стены
@@ -1116,10 +1164,26 @@ end
 ---------------------------------------------------------------------------
 -- FPS boost
 ---------------------------------------------------------------------------
-local Fps = { Enabled = false, Store = nil, Toggle = nil, Token = 0 }
+local Fps = { Enabled = false, Store = nil, Toggle = nil, Token = 0, Watcher = nil }
 
-local function isKitten(name)
-	return name:sub(1, 6) == "Kitten"
+local function fpsStrip(inst, store)
+	if inst:IsA("BasePart") then
+		if inst.CastShadow then
+			store.casts[inst] = true
+			inst.CastShadow = false
+		end
+	elseif inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
+		or inst:IsA("Smoke") or inst:IsA("Fire") then
+		if inst.Enabled then
+			store.emitters[inst] = true
+			inst.Enabled = false
+		end
+	elseif inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight") then
+		if inst.Enabled then
+			store.lights[inst] = true
+			inst.Enabled = false
+		end
+	end
 end
 
 function Fps.apply()
@@ -1129,30 +1193,30 @@ function Fps.apply()
 		atmosphere = {},
 		clouds = {},
 		casts = {},
+		emitters = {},
+		lights = {},
 		shadows = Lighting.GlobalShadows,
 		softness = Lighting.ShadowSoftness,
 		diffuse = Lighting.EnvironmentDiffuseScale,
 		specular = Lighting.EnvironmentSpecularScale,
 		decoration = workspace.Terrain.Decoration,
+		waveSize = workspace.Terrain.WaterWaveSize,
+		waveSpeed = workspace.Terrain.WaterWaveSpeed,
 		quality = nil,
 		detail = nil,
 		far = nil,
 	}
 	for _, obj in ipairs(Lighting:GetChildren()) do
 		if obj:IsA("Atmosphere") then
-			if not isKitten(obj.Name) then
-				store.atmosphere[obj] = { Density = obj.Density, Haze = obj.Haze, Glare = obj.Glare }
-				pcall(function()
-					obj.Density = 0
-					obj.Haze = 0
-					obj.Glare = 0
-				end)
-			end
+			store.atmosphere[obj] = { Density = obj.Density, Haze = obj.Haze, Glare = obj.Glare }
+			pcall(function()
+				obj.Density = 0
+				obj.Haze = 0
+				obj.Glare = 0
+			end)
 		elseif obj:IsA("PostEffect") then
-			if not isKitten(obj.Name) then
-				store.effects[obj] = obj.Enabled
-				pcall(function() obj.Enabled = false end)
-			end
+			store.effects[obj] = obj.Enabled
+			pcall(function() obj.Enabled = false end)
 		elseif obj:IsA("Clouds") then
 			store.clouds[obj] = obj.Enabled
 			pcall(function() obj.Enabled = false end)
@@ -1163,6 +1227,8 @@ function Fps.apply()
 	pcall(function() Lighting.EnvironmentDiffuseScale = 0 end)
 	pcall(function() Lighting.EnvironmentSpecularScale = 0 end)
 	pcall(function() workspace.Terrain.Decoration = false end)
+	pcall(function() workspace.Terrain.WaterWaveSize = 0 end)
+	pcall(function() workspace.Terrain.WaterWaveSpeed = 0 end)
 	pcall(function()
 		local ugs = UserSettings():GetService("UserGameSettings")
 		store.quality = ugs.SavedQualityLevel
@@ -1176,13 +1242,10 @@ function Fps.apply()
 	local camera = workspace.CurrentCamera
 	if camera then
 		store.far = camera.FarPlane
-		pcall(function() camera.FarPlane = 700 end)
+		pcall(function() camera.FarPlane = 600 end)
 	end
-	for _, part in ipairs(workspace:GetDescendants()) do
-		if part:IsA("BasePart") and part.CastShadow then
-			store.casts[part] = true
-			part.CastShadow = false
-		end
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		pcall(fpsStrip, inst, store)
 	end
 	Fps.Store = store
 end
@@ -1210,12 +1273,22 @@ function Fps.restore()
 	for part in next, store.casts do
 		if part and part.Parent then pcall(function() part.CastShadow = true end) end
 	end
+	for emitter in next, store.emitters do
+		if emitter and emitter.Parent then pcall(function() emitter.Enabled = true end) end
+	end
+	for light in next, store.lights do
+		if light and light.Parent then pcall(function() light.Enabled = true end) end
+	end
 	table.clear(store.casts)
+	table.clear(store.emitters)
+	table.clear(store.lights)
 	pcall(function() Lighting.GlobalShadows = store.shadows end)
 	pcall(function() Lighting.ShadowSoftness = store.softness end)
 	pcall(function() Lighting.EnvironmentDiffuseScale = store.diffuse end)
 	pcall(function() Lighting.EnvironmentSpecularScale = store.specular end)
 	pcall(function() workspace.Terrain.Decoration = store.decoration end)
+	pcall(function() workspace.Terrain.WaterWaveSize = store.waveSize end)
+	pcall(function() workspace.Terrain.WaterWaveSpeed = store.waveSpeed end)
 	if store.quality then
 		pcall(function()
 			UserSettings():GetService("UserGameSettings").SavedQualityLevel = store.quality
@@ -1236,6 +1309,13 @@ function Fps.set(state)
 	if Fps.Toggle and Fps.Toggle:Get() ~= state then Fps.Toggle:Set(state) end
 	if state then
 		Fps.apply()
+		if not Fps.Watcher then
+			Fps.Watcher = workspace.DescendantAdded:Connect(function(desc)
+				if Fps.Enabled and Fps.Store then
+					pcall(fpsStrip, desc, Fps.Store)
+				end
+			end)
+		end
 		Fps.Token = Fps.Token + 1
 		local token = Fps.Token
 		task.spawn(function()
@@ -1245,13 +1325,13 @@ function Fps.set(state)
 				pcall(function() Lighting.GlobalShadows = false end)
 				pcall(function() workspace.Terrain.Decoration = false end)
 				local camera = workspace.CurrentCamera
-				if camera and camera.FarPlane > 700 then
-					pcall(function() camera.FarPlane = 700 end)
+				if camera and camera.FarPlane > 600 then
+					pcall(function() camera.FarPlane = 600 end)
 				end
 				for _, obj in ipairs(Lighting:GetChildren()) do
-					if obj:IsA("PostEffect") and obj.Enabled and not isKitten(obj.Name) then
+					if obj:IsA("PostEffect") and obj.Enabled then
 						obj.Enabled = false
-					elseif obj:IsA("Atmosphere") and obj.Density ~= 0 and not isKitten(obj.Name) then
+					elseif obj:IsA("Atmosphere") and obj.Density ~= 0 then
 						obj.Density = 0
 						obj.Haze = 0
 						obj.Glare = 0
@@ -1260,6 +1340,10 @@ function Fps.set(state)
 			end
 		end)
 	else
+		if Fps.Watcher then
+			pcall(function() Fps.Watcher:Disconnect() end)
+			Fps.Watcher = nil
+		end
 		Fps.restore()
 	end
 	Persist.queue()
@@ -1281,34 +1365,15 @@ end
 ---------------------------------------------------------------------------
 -- BunnyHop
 ---------------------------------------------------------------------------
-local Bhop = {
-	Enabled = false,
-	Mode = "Auto",
-	Delay = 0,
-	MovingOnly = false,
-	CrouchJump = false,
-	PauseWithMenu = false,
-	Hooked = false,
-}
+local Bhop = { Enabled = false, Mode = "Auto", Delay = 0, Hooked = false }
 local BhopState = { Module = nil, Buttons = nil, Original = nil, Wrapper = nil, LastDown = false, GroundSince = nil }
 local bhopToggle, bhopModeDropdown
-
-local function crouchJump()
-	if not VirtualInputManager then return end
-	pcall(function()
-		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.LeftControl, false, game)
-		task.delay(0.25, function()
-			pcall(function() VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.LeftControl, false, game) end)
-		end)
-	end)
-end
 
 local function bhopAllowed(character)
 	if not Bhop.Enabled then return false end
 	if GuiService.MenuIsOpen then return false end
 	if UserInputService:GetFocusedTextBox() then return false end
 	if LocalPlayer:GetAttribute("IsPlayerChatting") == true then return false end
-	if Bhop.PauseWithMenu and gui.Toggled then return false end
 	if not character or character.IsDestroyed then return false end
 	if character.Character ~= LocalPlayer.Character then return false end
 	return true
@@ -1344,7 +1409,7 @@ local function installBhop()
 				end
 				local wants = Bhop.Mode == "Auto" or character.JumpInputDown == true
 					or BhopState.Buttons.has(input.Buttons, BhopState.Buttons.Jump)
-				if not wants or (Bhop.MovingOnly and input.Move.Magnitude < 0.05) then
+				if not wants then
 					BhopState.LastDown = BhopState.Buttons.has(input.Buttons, BhopState.Buttons.Jump)
 					return input
 				end
@@ -1354,7 +1419,6 @@ local function installBhop()
 				local modified = table.clone(input)
 				modified.Buttons = BhopState.Buttons.with(input.Buttons, BhopState.Buttons.Jump, jump)
 				BhopState.LastDown = jump
-				if jump and Bhop.CrouchJump then crouchJump() end
 				if modified.Move and modified.Move.Magnitude > 0.05 then
 					modified.Move = modified.Move * 1.6
 				end
@@ -1381,12 +1445,10 @@ end)
 bind(RunService.Heartbeat, function()
 	if not Bhop.Enabled or Bhop.Hooked then return end
 	if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then return end
-	if Bhop.PauseWithMenu and gui.Toggled then return end
 	local character = LocalPlayer.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not humanoid or humanoid.Health <= 0 then return end
 	if humanoid.FloorMaterial == Enum.Material.Air then return end
-	if Bhop.MovingOnly and humanoid.MoveDirection.Magnitude < 0.05 then return end
 	humanoid.Jump = true
 	if VirtualInputManager then
 		pcall(function()
@@ -1395,7 +1457,6 @@ bind(RunService.Heartbeat, function()
 			VirtualInputManager:SendMouseWheelEvent(0, 0, 1, false)
 		end)
 	end
-	if Bhop.CrouchJump then crouchJump() end
 end)
 
 do
@@ -1407,18 +1468,6 @@ do
 	end)
 	bhopModeDropdown = makeDropdown(movePage, "Режим", { "Auto", "Hold" }, "Auto", function(v)
 		Bhop.Mode = v
-		Persist.queue()
-	end)
-	makeToggle(movePage, "Только на бегу", false, function(v)
-		Bhop.MovingOnly = v
-		Persist.queue()
-	end)
-	makeToggle(movePage, "Крауч-джамп", false, function(v)
-		Bhop.CrouchJump = v
-		Persist.queue()
-	end)
-	makeToggle(movePage, "Пауза при открытом меню", false, function(v)
-		Bhop.PauseWithMenu = v
 		Persist.queue()
 	end)
 end
@@ -2305,501 +2354,6 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Kino
----------------------------------------------------------------------------
-local SKY_PRESETS = {
-	{ name = "Закат", clock = 17.55, tint = Color3.fromRGB(255, 206, 178), sat = 0.28, contrast = 0.12,
-	  atmo = Color3.fromRGB(255, 148, 104), density = 0.42, haze = 1.4, textures = true },
-	{ name = "Ночь", clock = 0.2, tint = Color3.fromRGB(176, 200, 255), sat = -0.15, contrast = 0.2,
-	  atmo = Color3.fromRGB(52, 70, 130), density = 0.5, haze = 2.2, textures = true },
-	{ name = "Неон", clock = 2.4, tint = Color3.fromRGB(255, 172, 235), sat = 0.55, contrast = 0.25,
-	  atmo = Color3.fromRGB(190, 70, 220), density = 0.35, haze = 0.8, textures = false },
-	{ name = "Иней", clock = 6.4, tint = Color3.fromRGB(206, 236, 255), sat = -0.05, contrast = 0.16,
-	  atmo = Color3.fromRGB(150, 200, 240), density = 0.3, haze = 2.6, textures = true },
-	{ name = "Румянец", clock = 15.2, tint = Color3.fromRGB(255, 232, 244), sat = 0.22, contrast = 0.1,
-	  atmo = Color3.fromRGB(255, 186, 214), density = 0.25, haze = 0.6, textures = false },
-}
-
-local SKY_TEXTURES = {
-	SkyboxBk = "rbxassetid://159454299",
-	SkyboxDn = "rbxassetid://159454296",
-	SkyboxFt = "rbxassetid://159454293",
-	SkyboxLf = "rbxassetid://159454286",
-	SkyboxRt = "rbxassetid://159454300",
-	SkyboxUp = "rbxassetid://159454288",
-}
-
-local Cinema = {
-	Enabled = false,
-	Glow = false,
-	Sky = false,
-	Preset = 1,
-	Bloom = 0.9,
-	Threshold = 0.85,
-	DoF = 0,
-	Focus = 40,
-	Rays = 0.12,
-	Saturation = 0.2,
-	Contrast = 0.1,
-	Smooth = 0.3,
-	Bob = 0.3,
-	Roll = 0.25,
-	Letterbox = false,
-	Vignette = false,
-	Dust = false,
-	Phase = 0,
-	BloomFx = nil,
-	CC = nil,
-	DoFfx = nil,
-	RaysFx = nil,
-	SkyObj = nil,
-	Atmo = nil,
-	Hidden = nil,
-	Clock = nil,
-	DustFx = nil,
-	Token = 0,
-}
-
-local cinemaControls = {}
-
-local function cinemaFx(class, name)
-	local fx = Lighting:FindFirstChild(name)
-	if fx and not fx:IsA(class) then
-		fx:Destroy()
-		fx = nil
-	end
-	if not fx then
-		fx = Instance.new(class)
-		fx.Name = name
-		fx.Parent = Lighting
-	end
-	return fx
-end
-
-local function cinemaSky()
-	if not (Cinema.Enabled and Cinema.Sky) then return end
-	if not Cinema.SkyObj then
-		Cinema.Hidden = Instance.new("Folder")
-		Cinema.Hidden.Name = "KittenHiddenSky"
-		Cinema.Hidden.Parent = Lighting
-		for _, obj in ipairs(Lighting:GetChildren()) do
-			if obj:IsA("Sky") then obj.Parent = Cinema.Hidden end
-		end
-		local sky = Instance.new("Sky")
-		sky.Name = "KittenSky"
-		sky.CelestialBodiesShown = true
-		sky.StarCount = 3000
-		sky.Parent = Lighting
-		Cinema.SkyObj = sky
-		local atmo = Instance.new("Atmosphere")
-		atmo.Name = "KittenAtmo"
-		atmo.Decay = Color3.fromRGB(106, 112, 125)
-		atmo.Parent = Lighting
-		Cinema.Atmo = atmo
-		if Cinema.Clock == nil then Cinema.Clock = Lighting.ClockTime end
-	end
-	local preset = SKY_PRESETS[Cinema.Preset] or SKY_PRESETS[1]
-	if preset.textures then
-		for prop, id in pairs(SKY_TEXTURES) do
-			pcall(function() Cinema.SkyObj[prop] = id end)
-		end
-	else
-		for prop in pairs(SKY_TEXTURES) do
-			pcall(function() Cinema.SkyObj[prop] = "" end)
-		end
-	end
-	pcall(function() Lighting.ClockTime = preset.clock end)
-	pcall(function()
-		Cinema.Atmo.Color = preset.atmo
-		Cinema.Atmo.Density = preset.density
-		Cinema.Atmo.Haze = preset.haze
-		Cinema.Atmo.Glare = 0.3
-	end)
-end
-
-local function cinemaClearSky()
-	if Cinema.SkyObj then pcall(function() Cinema.SkyObj:Destroy() end) end
-	if Cinema.Atmo then pcall(function() Cinema.Atmo:Destroy() end) end
-	if Cinema.Hidden then
-		for _, obj in ipairs(Cinema.Hidden:GetChildren()) do
-			obj.Parent = Lighting
-		end
-		pcall(function() Cinema.Hidden:Destroy() end)
-	end
-	Cinema.SkyObj, Cinema.Atmo, Cinema.Hidden = nil, nil, nil
-	if Cinema.Clock then
-		pcall(function() Lighting.ClockTime = Cinema.Clock end)
-		Cinema.Clock = nil
-	end
-end
-
-local function cinemaGlow(active)
-	local model = GetWeaponModel()
-	if not model then return end
-	local glow = model:FindFirstChild("KittenGlow")
-	if not active then
-		if glow then pcall(function() glow:Destroy() end) end
-		local light = model:FindFirstChild("KittenGlowLight", true)
-		if light then pcall(function() light:Destroy() end) end
-		return
-	end
-	if glow then return end
-	local highlight = Instance.new("Highlight")
-	highlight.Name = "KittenGlow"
-	highlight.Adornee = model
-	highlight.FillColor = Color3.fromRGB(255, 130, 200)
-	highlight.OutlineColor = Color3.fromRGB(255, 210, 235)
-	highlight.OutlineTransparency = 0.55
-	highlight.FillTransparency = 0.55
-	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	highlight.Parent = model
-	local host = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
-	if host then
-		local light = Instance.new("PointLight")
-		light.Name = "KittenGlowLight"
-		light.Color = Color3.fromRGB(255, 140, 205)
-		light.Range = 12
-		light.Brightness = 1.4
-		light.Shadows = false
-		light.Parent = host
-	end
-end
-
-local function cinemaDust(active)
-	local character = LocalPlayer.Character
-	local root = Jump.root(character)
-	if not active then
-		if Cinema.DustFx then pcall(function() Cinema.DustFx:Destroy() end) end
-		Cinema.DustFx = nil
-		return
-	end
-	if not root then return end
-	if Cinema.DustFx and Cinema.DustFx.Parent then return end
-	local sparkles = Instance.new("Sparkles")
-	sparkles.Color = Color3.fromRGB(255, 214, 236)
-	sparkles.SparkleSize = 1.1
-	sparkles.Parent = root
-	Cinema.DustFx = sparkles
-end
-
-local function cinemaSync()
-	if not Cinema.Enabled then return end
-	local bloom = cinemaFx("BloomEffect", "KittenBloom")
-	bloom.Intensity = Cinema.Bloom
-	bloom.Threshold = Cinema.Threshold
-	bloom.Size = 26
-	bloom.Enabled = true
-
-	local cc = cinemaFx("ColorCorrectionEffect", "KittenCC")
-	cc.Enabled = true
-	cc.Saturation = Cinema.Saturation
-	cc.Contrast = Cinema.Contrast
-	cc.Brightness = 0.02
-
-	local rays = cinemaFx("SunRaysEffect", "KittenRays")
-	rays.Intensity = Cinema.Rays
-	rays.Spread = 0.9
-	rays.Enabled = Cinema.Rays > 0.01
-
-	if Cinema.DoF > 0 then
-		local dof = cinemaFx("DepthOfFieldEffect", "KittenDoF")
-		dof.FocusDistance = Cinema.Focus
-		dof.InFocusRadius = 12
-		dof.FarIntensity = Cinema.DoF
-		dof.NearIntensity = Cinema.DoF * 0.6
-		dof.Enabled = true
-	elseif Lighting:FindFirstChild("KittenDoF") then
-		Lighting.KittenDoF:Destroy()
-	end
-
-	local preset = SKY_PRESETS[Cinema.Preset] or SKY_PRESETS[1]
-	if cc then cc.TintColor = preset.tint end
-	if Cinema.Enabled and Cinema.Sky then
-		cinemaSky()
-	else
-		cinemaClearSky()
-	end
-	cinemaGlow(Cinema.Enabled and Cinema.Glow)
-	cinemaDust(Cinema.Enabled and Cinema.Dust)
-end
-
-local function cinemaClear()
-	Cinema.Enabled = false
-	Cinema.Token = Cinema.Token + 1
-	for _, name in ipairs({ "KittenBloom", "KittenCC", "KittenDoF", "KittenRays" }) do
-		local fx = Lighting:FindFirstChild(name)
-		if fx then pcall(function() fx:Destroy() end) end
-	end
-	cinemaClearSky()
-	cinemaGlow(false)
-	cinemaDust(false)
-	Cinema.Letterbox, Cinema.Vignette = false, false
-	for _, frame in ipairs(Cinema.Frames or {}) do
-		pcall(function() frame:Destroy() end)
-	end
-	Cinema.Frames = {}
-end
-
-local function cinemaSet(state)
-	state = state and true or false
-	if state == Cinema.Enabled then return end
-	if state then
-		Cinema.Enabled = true
-		cinemaSync()
-		Cinema.Token = Cinema.Token + 1
-		local token = Cinema.Token
-		task.spawn(function()
-			while Cinema.Enabled and Cinema.Token == token do
-				task.wait(0.2)
-				if not Cinema.Enabled or Cinema.Token ~= token then break end
-				pcall(cinemaSync)
-			end
-		end)
-	else
-		cinemaClear()
-	end
-	Persist.queue()
-end
-
--- рамка кадра
-Cinema.Frames = {}
-local function cinemaFrames()
-	for _, frame in ipairs(Cinema.Frames) do
-		pcall(function() frame:Destroy() end)
-	end
-	Cinema.Frames = {}
-	if not Cinema.Enabled then return end
-
-	if Cinema.Letterbox then
-		for _, y in ipairs({ 0, 1 }) do
-			local bar = create("Frame", {
-				AnchorPoint = Vector2.new(0.5, y),
-				Position = UDim2.new(0.5, 0, y, 0),
-				Size = UDim2.new(1, 0, 0, 0),
-				BackgroundColor3 = Color3.new(0, 0, 0),
-				BorderSizePixel = 0,
-				ZIndex = 30,
-			}, screen)
-			tween(bar, 0.3, { Size = UDim2.new(1, 0, 0.09, 0) })
-			Cinema.Frames[#Cinema.Frames + 1] = bar
-		end
-	end
-
-	if Cinema.Vignette then
-		local edges = {
-			{ UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 90), 90 },
-			{ UDim2.new(0, 0, 1, -90), UDim2.new(1, 0, 0, 90), 270 },
-			{ UDim2.new(0, 0, 0, 0), UDim2.new(0, 110, 1, 0), 0 },
-			{ UDim2.new(1, -110, 0, 0), UDim2.new(0, 110, 1, 0), 180 },
-		}
-		for _, e in ipairs(edges) do
-			local vg = create("Frame", {
-				Position = e[1],
-				Size = e[2],
-				BackgroundColor3 = Color3.new(0, 0, 0),
-				BorderSizePixel = 0,
-				BackgroundTransparency = 1,
-				ZIndex = 29,
-			}, screen)
-			local grad = create("UIGradient", {
-				Rotation = e[3],
-				Transparency = NumberSequence.new({
-					NumberSequenceKeypoint.new(0, 0.25),
-					NumberSequenceKeypoint.new(1, 1),
-				}),
-			}, vg)
-			tween(vg, 0.35, { BackgroundTransparency = 0 })
-			Cinema.Frames[#Cinema.Frames + 1] = vg
-		end
-	end
-end
-
-do
-	section(cinemaPage, "Быстрый старт")
-	makeButton(cinemaPage, "Кино-режим", function()
-		Cinema.Glow = true
-		Cinema.Sky = true
-		Cinema.Preset = 1
-		Cinema.Bloom = 1.3
-		Cinema.Threshold = 0.7
-		Cinema.Saturation = 0.35
-		Cinema.Contrast = 0.16
-		Cinema.Rays = 0.25
-		Cinema.Smooth = 0.4
-		Cinema.Bob = 0.4
-		Cinema.Roll = 0.3
-		Cinema.Letterbox = true
-		Cinema.Vignette = true
-		Cinema.Dust = true
-		for name, ctrl in pairs(cinemaControls) do
-			pcall(function() ctrl:Set(true) end)
-		end
-		cinemaSet(true)
-		cinemaFrames()
-		notify("Kino", "Кино-режим включён")
-	end)
-
-	section(cinemaPage, "Свет")
-	cinemaControls.Bloom = makeToggle(cinemaPage, "Свечение", false, function(v)
-		Cinema.Enabled = v or Cinema.Enabled
-		cinemaSet(v or Cinema.Enabled)
-		if not v then
-			local fx = Lighting:FindFirstChild("KittenBloom")
-			if fx then fx:Destroy() end
-		end
-	end)
-	makeSlider(cinemaPage, "Сила свечения", 10, 300, 90, "%", function(v)
-		Cinema.Bloom = v / 100
-		cinemaSync()
-		Persist.queue()
-	end)
-	makeSlider(cinemaPage, "Порог свечения", 10, 150, 85, "%", function(v)
-		Cinema.Threshold = v / 100
-		cinemaSync()
-		Persist.queue()
-	end)
-	makeSlider(cinemaPage, "Глубина резкости", 0, 100, 0, "%", function(v)
-		Cinema.DoF = v / 100
-		cinemaSync()
-		Persist.queue()
-	end)
-	makeSlider(cinemaPage, "Насыщенность", -50, 100, 20, "%", function(v)
-		Cinema.Saturation = v / 100
-		cinemaSync()
-		Persist.queue()
-	end)
-	makeSlider(cinemaPage, "Контраст", 0, 100, 10, "%", function(v)
-		Cinema.Contrast = v / 100
-		cinemaSync()
-		Persist.queue()
-	end)
-	makeSlider(cinemaPage, "Лучи солнца", 0, 100, 12, "%", function(v)
-		Cinema.Rays = v / 100
-		cinemaSync()
-		Persist.queue()
-	end)
-
-	section(cinemaPage, "Небо")
-	cinemaControls.Sky = makeToggle(cinemaPage, "Кастомное небо", false, function(v)
-		Cinema.Sky = v
-		cinemaSync()
-		Persist.queue()
-	end)
-	makeDropdown(cinemaPage, "Пресет", { "Закат", "Ночь", "Неон", "Иней", "Румянец" }, "Закат", function(v)
-		for index, preset in ipairs(SKY_PRESETS) do
-			if preset.name == v then
-				Cinema.Preset = index
-				break
-			end
-		end
-		cinemaSync()
-		Persist.queue()
-	end)
-
-	section(cinemaPage, "Оружие")
-	cinemaControls.Glow = makeToggle(cinemaPage, "Свечение оружия и ножа", false, function(v)
-		Cinema.Glow = v
-		cinemaGlow(v)
-		Persist.queue()
-	end)
-	cinemaControls.Dust = makeToggle(cinemaPage, "Пыль вокруг игрока", false, function(v)
-		Cinema.Dust = v
-		cinemaDust(v)
-		Persist.queue()
-	end)
-
-	section(cinemaPage, "Камера")
-	makeSlider(cinemaPage, "Плавность", 0, 90, 30, "%", function(v)
-		Cinema.Smooth = v / 100
-		Persist.queue()
-	end)
-	makeSlider(cinemaPage, "Покачивание", 0, 100, 30, "%", function(v)
-		Cinema.Bob = v / 100
-		Persist.queue()
-	end)
-	makeSlider(cinemaPage, "Крен на стрейфе", 0, 100, 25, "%", function(v)
-		Cinema.Roll = v / 100
-		Persist.queue()
-	end)
-
-	section(cinemaPage, "Кадр")
-	cinemaControls.Letterbox = makeToggle(cinemaPage, "Письма-полосы", false, function(v)
-		Cinema.Letterbox = v
-		cinemaFrames()
-		Persist.queue()
-	end)
-	cinemaControls.Vignette = makeToggle(cinemaPage, "Виньетка", false, function(v)
-		Cinema.Vignette = v
-		cinemaFrames()
-		Persist.queue()
-	end)
-end
-
-local smoothCF = nil
-
-RunService:BindToRenderStep("KittenCam", Enum.RenderPriority.Camera.Value + 2, function(dt)
-	if not Cinema.Enabled then
-		smoothCF = nil
-		return
-	end
-	if Cinema.Smooth <= 0 and Cinema.Bob <= 0 and Cinema.Roll <= 0 then
-		smoothCF = nil
-		return
-	end
-	local camera = workspace.CurrentCamera
-	if not camera then return end
-	local target = camera.CFrame
-	if not smoothCF then
-		smoothCF = target
-	end
-	if Cinema.Smooth > 0 then
-		local alpha = clamp((1 - Cinema.Smooth) * dt * 22, 0.03, 1)
-		smoothCF = smoothCF:Lerp(target, alpha)
-	else
-		smoothCF = target
-	end
-	local cf = smoothCF
-	if Cinema.Bob > 0 then
-		local t = os.clock()
-		cf = cf * CFrame.new(
-			math.cos(t * 3.4) * 0.014 * Cinema.Bob,
-			math.sin(t * 6.8) * 0.02 * Cinema.Bob,
-			0
-		)
-	end
-	if Cinema.Roll > 0 then
-		local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if humanoid and humanoid.MoveDirection.Magnitude > 0.05 then
-			local side = camera.CFrame.RightVector:Dot(humanoid.MoveDirection)
-			cf = cf * CFrame.Angles(0, 0, -side * math.rad(3.5) * Cinema.Roll)
-		end
-	end
-	camera.CFrame = cf
-end)
-
-task.spawn(function()
-	while true do
-		task.wait(0.1)
-		if Cinema.Enabled and Cinema.Glow then
-			local model = GetWeaponModel()
-			local glow = model and model:FindFirstChild("KittenGlow")
-			if glow then
-				Cinema.Phase = Cinema.Phase + 0.35
-				glow.FillTransparency = 0.4 + (math.sin(Cinema.Phase) + 1) * 0.16
-				glow.OutlineTransparency = 0.45 + (math.cos(Cinema.Phase) + 1) * 0.2
-			end
-		end
-	end
-end)
-
-bind(LocalPlayer.CharacterAdded, function()
-	if Cinema.Enabled and Cinema.Dust then
-		task.wait(1)
-		cinemaDust(true)
-	end
-end)
-
----------------------------------------------------------------------------
 -- Конфиг
 ---------------------------------------------------------------------------
 local CONFIG_DIR = "KittenScript/BloxStrike"
@@ -2823,7 +2377,7 @@ local function collectConfig()
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 17,
+		version = 18,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
@@ -2836,11 +2390,11 @@ local function collectConfig()
 		settings = {
 			fovEnabled = Fov.Enabled,
 			fovValue = Fov.Value,
+			camSmooth = math.floor(Cam.Smooth * 100 + 0.5),
+			camBob = math.floor(Cam.Bob * 100 + 0.5),
+			camRoll = math.floor(Cam.Roll * 100 + 0.5),
 			bhopEnabled = Bhop.Enabled,
 			bhopMode = Bhop.Mode,
-			bhopMovingOnly = Bhop.MovingOnly,
-			bhopCrouch = Bhop.CrouchJump,
-			bhopPause = Bhop.PauseWithMenu,
 			airEnabled = Air.Enabled,
 			airPower = math.floor(Air.Power * 100 + 0.5),
 			airAccel = Air.Accel,
@@ -2858,22 +2412,6 @@ local function collectConfig()
 			aimPredict = math.floor(Aim.Predict * 1000 + 0.5),
 			aimVisible = Aim.Visible,
 			aimTeamCheck = Aim.TeamCheck,
-			kinoEnabled = Cinema.Enabled,
-			kinoGlow = Cinema.Glow,
-			kinoSky = Cinema.Sky,
-			kinoPreset = Cinema.Preset,
-			kinoBloom = math.floor(Cinema.Bloom * 100 + 0.5),
-			kinoThreshold = math.floor(Cinema.Threshold * 100 + 0.5),
-			kinoDof = math.floor(Cinema.DoF * 100 + 0.5),
-			kinoSat = math.floor(Cinema.Saturation * 100 + 0.5),
-			kinoContrast = math.floor(Cinema.Contrast * 100 + 0.5),
-			kinoRays = math.floor(Cinema.Rays * 100 + 0.5),
-			kinoSmooth = math.floor(Cinema.Smooth * 100 + 0.5),
-			kinoBob = math.floor(Cinema.Bob * 100 + 0.5),
-			kinoRoll = math.floor(Cinema.Roll * 100 + 0.5),
-			kinoLetterbox = Cinema.Letterbox,
-			kinoVignette = Cinema.Vignette,
-			kinoDust = Cinema.Dust,
 		},
 	}
 end
@@ -2937,6 +2475,9 @@ local function applyConfig(data)
 	local st = data.settings or {}
 	if type(st.fovValue) == "number" and fovSlider then fovSlider:Set(st.fovValue) end
 	if fovToggle then fovToggle:Set(st.fovEnabled == true) end
+	if type(st.camSmooth) == "number" then Cam.Smooth = clamp(st.camSmooth, 0, 90) / 100 end
+	if type(st.camBob) == "number" then Cam.Bob = clamp(st.camBob, 0, 100) / 100 end
+	if type(st.camRoll) == "number" then Cam.Roll = clamp(st.camRoll, 0, 100) / 100 end
 	if type(st.bhopMode) == "string" and bhopModeDropdown then bhopModeDropdown:Set(st.bhopMode) end
 	if type(st.airPower) == "number" then Air.Power = clamp(st.airPower, 105, 260) / 100 end
 	if type(st.airAccel) == "number" then Air.Accel = clamp(st.airAccel, 5, 120) end
@@ -2972,26 +2513,6 @@ local function applyConfig(data)
 	Aim.Visible = st.aimVisible ~= false
 	Aim.TeamCheck = st.aimTeamCheck ~= false
 	if Aim.Toggle then Aim.Toggle:Set(st.aimEnabled == true) end
-
-	if type(st.kinoPreset) == "number" then Cinema.Preset = clamp(st.kinoPreset, 1, #SKY_PRESETS) end
-	if type(st.kinoBloom) == "number" then Cinema.Bloom = clamp(st.kinoBloom, 10, 300) / 100 end
-	if type(st.kinoThreshold) == "number" then Cinema.Threshold = clamp(st.kinoThreshold, 10, 150) / 100 end
-	if type(st.kinoDof) == "number" then Cinema.DoF = clamp(st.kinoDof, 0, 100) / 100 end
-	if type(st.kinoSat) == "number" then Cinema.Saturation = clamp(st.kinoSat, -50, 100) / 100 end
-	if type(st.kinoContrast) == "number" then Cinema.Contrast = clamp(st.kinoContrast, 0, 100) / 100 end
-	if type(st.kinoRays) == "number" then Cinema.Rays = clamp(st.kinoRays, 0, 100) / 100 end
-	if type(st.kinoSmooth) == "number" then Cinema.Smooth = clamp(st.kinoSmooth, 0, 90) / 100 end
-	if type(st.kinoBob) == "number" then Cinema.Bob = clamp(st.kinoBob, 0, 100) / 100 end
-	if type(st.kinoRoll) == "number" then Cinema.Roll = clamp(st.kinoRoll, 0, 100) / 100 end
-	Cinema.Letterbox = st.kinoLetterbox == true
-	Cinema.Vignette = st.kinoVignette == true
-	Cinema.Dust = st.kinoDust == true
-	Cinema.Glow = st.kinoGlow == true
-	Cinema.Sky = st.kinoSky == true
-	if st.kinoEnabled == true then
-		cinemaSet(true)
-		cinemaFrames()
-	end
 
 	UpdateInventoryNames()
 	task.spawn(ApplySkin)
@@ -3178,7 +2699,6 @@ function gui:Unload()
 	pcall(Jump.detach)
 	pcall(Air.clear)
 	pcall(Fps.restore)
-	pcall(cinemaClear)
 	local camera = workspace.CurrentCamera
 	if camera and Fov.Original then camera.FieldOfView = Fov.Original end
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
