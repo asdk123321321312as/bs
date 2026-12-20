@@ -1,4 +1,4 @@
---[[ KittenScript v4 — Blox Strike
+--[[ KittenScript v5 — Blox Strike
       FOV · Стены · Смоки · Флешки · FPS · BHop · Air Strafe · High Jump · Aimbot · Скины
       Меню: RightShift
 ]]
@@ -38,6 +38,9 @@ local C = {
 local clamp = math.clamp
 local floor = math.floor
 local clock = os.clock
+
+-- модули объявлены заранее: их читает paintBinds, определённая выше
+local Walls, Jump, Aim
 
 local Connections = {}
 local function bind(signal, fn)
@@ -940,12 +943,12 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Стены (радиус + пакетная обработка)
+-- Стены
 ---------------------------------------------------------------------------
 local WALL_RADIUS = 230
 local WALL_CHUNK = 45
 
-local Walls = {
+Walls = {
 	Enabled = false,
 	Amount = 0.55,
 	Key = Enum.KeyCode.X,
@@ -961,7 +964,7 @@ local Walls = {
 }
 
 Walls.Overlap.FilterType = Enum.RaycastFilterType.Exclude
-Walls.Overlap.MaxParts = 4000
+Walls.Overlap.MaxParts = 1000
 
 local function wallIgnore()
 	local ignore = {}
@@ -1013,14 +1016,18 @@ local function wallQueueNearby()
 	if not root then return end
 	wallIgnore()
 	local origin = root.Position
-	for _, part in ipairs(workspace:GetPartBoundsInRadius(origin, WALL_RADIUS, Walls.Overlap)) do
-		if not Walls.Parts[part] and not part:IsA("Terrain") and part.Size.Magnitude > 1.5 then
-			if (part.Position - origin).Magnitude <= WALL_RADIUS then
-				Walls.Queue[#Walls.Queue + 1] = part
+	local ok, parts = pcall(function()
+		return workspace:GetPartBoundsInRadius(origin, WALL_RADIUS, Walls.Overlap)
+	end)
+	if ok and parts then
+		for _, part in ipairs(parts) do
+			if not Walls.Parts[part] and not part:IsA("Terrain") and part.Size.Magnitude > 1.5 then
+				if (part.Position - origin).Magnitude <= WALL_RADIUS then
+					Walls.Queue[#Walls.Queue + 1] = part
+				end
 			end
 		end
 	end
-	-- отпускаем далёкие, чтобы не копить модификации
 	local far = WALL_RADIUS * 1.5
 	for part in next, Walls.Parts do
 		if not part.Parent or (part.Position - origin).Magnitude > far then
@@ -1084,7 +1091,7 @@ end
 ---------------------------------------------------------------------------
 -- Смоки
 ---------------------------------------------------------------------------
-local SMOKE_WORDS = { "smoke", "smokegrenade", "smokecloud", "dym", "дым" }
+local SMOKE_WORDS = { "smoke", "smokegrenade", "smokecloud", "dym" }
 local Smoke = { Enabled = false, Strength = 0.9, Parts = {}, Emitters = {}, Watcher = nil, Toggle = nil, Slider = nil }
 
 local function smokeName(inst)
@@ -1133,7 +1140,6 @@ local function smokeHandle(inst)
 		if parent and parent:IsA("BasePart") and not Smoke.Parts[parent] then
 			Smoke.Parts[parent] = parent.Transparency
 			parent.Transparency = Smoke.Strength
-			parent.CanCollide = parent.CanCollide
 		end
 	elseif inst:IsA("Beam") then
 		if not Smoke.Emitters[inst] then
@@ -1143,9 +1149,11 @@ local function smokeHandle(inst)
 		end
 	elseif inst:IsA("Smoke") or inst:IsA("Fire") then
 		if not Smoke.Emitters[inst] then
-			Smoke.Emitters[inst] = { opacity = inst.Opacity }
-			inst.Opacity = 0.05
+			local opacity = nil
+			pcall(function() opacity = inst.Opacity end)
+			Smoke.Emitters[inst] = { opacity = opacity, enabled = inst.Enabled }
 			inst.Enabled = false
+			if opacity then pcall(function() inst.Opacity = 0.05 end) end
 		end
 	elseif inst:IsA("BasePart") then
 		if not Smoke.Parts[inst] then
@@ -1183,10 +1191,20 @@ local function smokeSet(state)
 						if part and part.Parent then part.Transparency = Smoke.Strength end
 					end
 					for emitter in next, Smoke.Emitters do
-						if emitter and emitter.Parent and emitter:IsA("ParticleEmitter") then
-							emitter.Enabled = false
-							emitter.Rate = 0
-							emitter.Transparency = smokeFade()
+						if emitter and emitter.Parent then
+							if emitter:IsA("ParticleEmitter") then
+								emitter.Enabled = false
+								emitter.Rate = 0
+								emitter.Transparency = smokeFade()
+							elseif emitter:IsA("Beam") then
+								emitter.Enabled = false
+								emitter.Transparency = smokeFade()
+							elseif emitter:IsA("Smoke") then
+								emitter.Enabled = false
+								pcall(function() emitter.Opacity = 0.05 end)
+							elseif emitter:IsA("Fire") then
+								emitter.Enabled = false
+							end
 						end
 					end
 				end
@@ -1229,11 +1247,6 @@ do
 		for part in next, Smoke.Parts do
 			if part and part.Parent then pcall(function() part.Transparency = Smoke.Strength end) end
 		end
-		for emitter in next, Smoke.Emitters do
-			if emitter and emitter.Parent and emitter:IsA("ParticleEmitter") then
-				pcall(function() emitter.Transparency = smokeFade() end)
-			end
-		end
 		Persist.queue()
 	end)
 end
@@ -1241,7 +1254,7 @@ end
 ---------------------------------------------------------------------------
 -- Флешки
 ---------------------------------------------------------------------------
-local FLASH_WORDS = { "flash", "blind", "white", "svet", "vspyshka" }
+local FLASH_WORDS = { "flash", "blind", "white", "svet" }
 local Flash = { Enabled = false, Store = {}, Watcher = nil, Toggle = nil }
 
 local function flashMatch(inst)
@@ -1643,12 +1656,12 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Высокий прыжок (силовой импульс)
+-- Высокий прыжок
 ---------------------------------------------------------------------------
 local JUMP_BASE = 55
 local JUMP_HOLD = 0.26
 
-local Jump = {
+Jump = {
 	Enabled = false,
 	Power = 1.9,
 	Key = Enum.KeyCode.B,
@@ -1771,7 +1784,12 @@ end)
 ---------------------------------------------------------------------------
 -- Aimbot
 ---------------------------------------------------------------------------
-local Aim = {
+local AIM_BONES = { "Head", "Neck", "UpperTorso", "Torso", "HumanoidRootPart" }
+local aimParams = RaycastParams.new()
+aimParams.FilterType = Enum.RaycastFilterType.Exclude
+aimParams.IgnoreWater = true
+
+Aim = {
 	Enabled = false,
 	Hold = false,
 	Holding = true,
@@ -1794,11 +1812,6 @@ local Aim = {
 	CircleSize = 0,
 	Toggle = nil,
 }
-
-local AIM_BONES = { "Head", "Neck", "UpperTorso", "Torso", "HumanoidRootPart" }
-local aimParams = RaycastParams.new()
-aimParams.FilterType = Enum.RaycastFilterType.Exclude
-aimParams.IgnoreWater = true
 
 local function aimPartOf(character)
 	for _, name in ipairs(AIM_BONES) do
@@ -1910,7 +1923,7 @@ RunService:BindToRenderStep("KittenAim", Enum.RenderPriority.Camera.Value + 1, f
 		camera.CFrame = desired
 	else
 		local alpha = clamp((1 - Aim.Smooth / 100) * dt * 60, 0.12, 1)
-		camera.CFrame = camera.CFrame.Lerp(desired, alpha)
+		camera.CFrame = camera.CFrame:Lerp(desired, alpha)
 	end
 end)
 
@@ -2214,10 +2227,7 @@ local function InitSkinHooks()
 		local db = ReplicatedStorage:FindFirstChild("Database")
 		local components = db and db:FindFirstChild("Components")
 		local libraries = components and components:FindFirstChild("Libraries")
-		local skinModule = libraries and libraries:FindFirstChild("Skin")
-		if not skinModule then
-			skinModule = libraries and libraries:FindFirstChild("Skins")
-		end
+		local skinModule = libraries and libraries:FindFirstChild("Skins")
 		local classes = ReplicatedStorage:FindFirstChild("Classes")
 		local weaponComponent = classes and classes:FindFirstChild("WeaponComponent")
 		local classFolder = weaponComponent and weaponComponent:FindFirstChild("Classes")
@@ -2288,7 +2298,7 @@ end
 -- Skins UI
 ---------------------------------------------------------------------------
 local skinHandles, knifeHandles, gloveHandles, skinRows = {}, {}, {}, {}
-local skinToggle, knifeToggle, gloveToggle, knifeModelDropdown, gloveModelDropdown, shineToggle
+local skinToggle, knifeToggle, gloveToggle, knifeModelDropdown, gloveModelDropdown
 
 skinPage.Visible = false
 local skinSubPages = makeSubTabs(Tabs.Skins.Group, { "Оружие", "Ножи", "Перчатки", "Конфиг" })
@@ -2310,7 +2320,7 @@ do
 			Persist.queue()
 		end)
 
-		shineToggle = makeToggle(weaponPage, "Блеск на свету", true, function(v)
+		makeToggle(weaponPage, "Блеск на свету", true, function(v)
 			Shine.Enabled = v
 			task.spawn(ApplySkin)
 			task.spawn(ApplyGloves)
@@ -2438,7 +2448,7 @@ local function collectConfig()
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 13,
+		version = 14,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
