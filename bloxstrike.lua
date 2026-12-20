@@ -1,9 +1,9 @@
 --[[  KittenScript for Blox Strike
-      Camera FOV · Wall Transparency · FPS Boost · Auto BunnyHop · High Jump · Trigger Bot · SkinChanger
+      Camera FOV · Wall Transparency · FPS Boost · Auto BunnyHop · High Jump · Trigger Bot + Aim Assist · SkinChanger
       Toggle menu: RightShift
 ]]
 
-local Players = game:GetService("Players")
+local Players = game:GetService("Players") -- апвпвапвапвапва
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -1349,12 +1349,20 @@ local Jump = {
 	Power = 1.8,
 	Key = Enum.KeyCode.B,
 	Rebinding = false,
-	Token = 0,
 	Toggle = nil,
 	BindLabel = nil,
 	Slider = nil,
 	Conns = {},
+	BoostUntil = 0,
+	LastAir = false,
+	BasePower = 50,
+	BaseHeight = 7.2,
+	Hits = 0,
+	Character = nil,
 }
+
+local JUMP_ROOT_NAMES = { "HumanoidRootPart", "Root", "RootPart", "Hips", "Torso", "UpperTorso", "LowerTorso" }
+local JUMP_BOOST_TIME = 0.3
 
 function Jump.paint()
 	if Jump.BindLabel then
@@ -1362,65 +1370,119 @@ function Jump.paint()
 	end
 end
 
-function Jump.detach()
-	for _, c in ipairs(Jump.Conns) do
-		pcall(function() c:Disconnect() end)
+function Jump.root(character)
+	if not character then return nil end
+	if character.PrimaryPart then return character.PrimaryPart end
+	for _, name in ipairs(JUMP_ROOT_NAMES) do
+		local part = character:FindFirstChild(name)
+		if part and part:IsA("BasePart") then return part end
 	end
-	table.clear(Jump.Conns)
+	return nil
 end
 
-function Jump.boost(character)
-	if not Jump.Enabled or not character then return end
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	local root = character:FindFirstChild("HumanoidRootPart")
-	if not humanoid or not root then return end
-	local base = humanoid.JumpPower
-	if not base or base <= 0 then base = 50 end
-	local target = base * Jump.Power
-	Jump.Token = Jump.Token + 1
-	local token = Jump.Token
-	task.spawn(function()
-		for i = 1, 14 do
-			if not Jump.Enabled or Jump.Token ~= token then return end
-			local part = character:FindFirstChild("HumanoidRootPart")
-			if not part then return end
-			local velocity = part.AssemblyLinearVelocity
-			if velocity.Y < target then
-				part.AssemblyLinearVelocity = Vector3.new(velocity.X, target, velocity.Z)
-			elseif i > 4 then
-				return
-			end
-			task.wait()
-		end
-	end)
+function Jump.humanoid(character)
+	return character and character:FindFirstChildOfClass("Humanoid") or nil
+end
+
+function Jump.grounded(character, root, humanoid)
+	if humanoid then
+		return humanoid.FloorMaterial ~= Enum.Material.Air
+	end
+	if not root then return true end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+	local ignore = { character }
+	if workspace.CurrentCamera then table.insert(ignore, workspace.CurrentCamera) end
+	params.FilterDescendantsInstances = ignore
+	return workspace:Raycast(root.Position, Vector3.new(0, -7, 0), params) ~= nil
+end
+
+function Jump.capture(character)
+	local humanoid = Jump.humanoid(character)
+	if not humanoid then return end
+	if humanoid.JumpPower and humanoid.JumpPower > 0 then Jump.BasePower = humanoid.JumpPower end
+	if humanoid.JumpHeight and humanoid.JumpHeight > 0 then Jump.BaseHeight = humanoid.JumpHeight end
+end
+
+function Jump.detach()
+	for _, c in ipairs(Jump.Conns) do pcall(function() c:Disconnect() end) end
+	table.clear(Jump.Conns)
+	Jump.BoostUntil = 0
+	Jump.LastAir = false
 end
 
 function Jump.attach(character)
 	Jump.detach()
-	if not character then return end
-	local humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 5)
+	Jump.Character = character
+	Jump.capture(character)
+	local humanoid = Jump.humanoid(character)
 	if not humanoid then return end
 	table.insert(Jump.Conns, humanoid:GetPropertyChangedSignal("Jump"):Connect(function()
-		if humanoid.Jump then Jump.boost(character) end
+		if humanoid.Jump then Jump.BoostUntil = os.clock() + JUMP_BOOST_TIME end
 	end))
 	table.insert(Jump.Conns, humanoid.StateChanged:Connect(function(_, new)
-		if new == Enum.HumanoidStateType.Jumping then Jump.boost(character) end
+		if new == Enum.HumanoidStateType.Jumping then
+			Jump.BoostUntil = os.clock() + JUMP_BOOST_TIME
+		end
 	end))
 end
 
 function Jump.set(state)
 	state = state and true or false
 	Jump.Enabled = state
-	if Jump.Toggle and Jump.Toggle:Get() ~= state then
-		Jump.Toggle:Set(state)
-	end
+	if Jump.Toggle and Jump.Toggle:Get() ~= state then Jump.Toggle:Set(state) end
 	if state then
+		Jump.Hits = 0
 		Jump.attach(LocalPlayer.Character)
 	else
-		Jump.Token = Jump.Token + 1
+		Jump.BoostUntil = 0
 	end
 	Persist.queue()
 end
+
+bind(RunService.Stepped, function()
+	local character = LocalPlayer.Character
+	if not character then return end
+	local humanoid = Jump.humanoid(character)
+	local root = Jump.root(character)
+	if not root then return end
+
+	if not Jump.Enabled then
+		Jump.LastAir = not Jump.grounded(character, root, humanoid)
+		return
+	end
+
+	if character ~= Jump.Character then Jump.attach(character) end
+
+	if humanoid then
+		pcall(function()
+			if humanoid.UseJumpPower then
+				humanoid.JumpPower = Jump.BasePower * Jump.Power
+			else
+				humanoid.JumpHeight = Jump.BaseHeight * Jump.Power
+			end
+		end)
+	end
+
+	local air = not Jump.grounded(character, root, humanoid)
+	local velocity = root.AssemblyLinearVelocity
+	if air and not Jump.LastAir and velocity.Y > -8 then
+		Jump.BoostUntil = os.clock() + JUMP_BOOST_TIME
+	end
+	Jump.LastAir = air
+
+	if air and os.clock() <= Jump.BoostUntil then
+		local target = Jump.BasePower * Jump.Power
+		if velocity.Y < target then
+			root.AssemblyLinearVelocity = Vector3.new(velocity.X, target, velocity.Z)
+			if Jump.Hits == 0 then
+				Jump.Hits = 1
+				notify("High Jump", "Импульс применён — высота " .. math.floor(Jump.Power * 100) .. "%")
+			end
+		end
+	end
+end)
 
 if LocalPlayer.Character then
 	task.defer(Jump.attach, LocalPlayer.Character)
@@ -1432,9 +1494,7 @@ end)
 do
 	section(movePage, "Высокий прыжок")
 	Jump.Toggle = makeToggle(movePage, "Включить высокий прыжок", false, function(v)
-		Jump.Enabled = v
-		if v then Jump.attach(LocalPlayer.Character) else Jump.Token = Jump.Token + 1 end
-		Persist.queue()
+		Jump.set(v)
 	end)
 	Jump.Slider = makeSlider(movePage, "Сила прыжка", 120, 400, 180, "%", function(v)
 		Jump.Power = v / 100
@@ -1446,13 +1506,34 @@ do
 	end)
 	Jump.BindLabel = jumpBind:FindFirstChildOfClass("TextLabel")
 	Jump.paint()
-	makeLabel(movePage, "100% — обычный прыжок. Вертикальный импульс дожимается несколько кадров, поэтому высота не режется движком. Работает и с бхопом.")
+	makeLabel(movePage, "Импульс дожимается 0.3 с и перебивает скорость движка. При первом срабатывании придёт уведомление — если его нет, прыжок не детектится, подними силу и проверь бинд.")
 end
 
 ---------------------------------------------------------------------------
--- Вкладка Combat: trigger bot
+-- Вкладка Combat: Trigger Bot + доводка
 ---------------------------------------------------------------------------
-local Trigger = { Enabled = false, Radius = 6, Delay = 90, Next = 0, Toggle = nil, SliderRadius = nil, SliderDelay = nil }
+local Trigger = {
+	Enabled = false,
+	Radius = 130,
+	Delay = 120,
+	Mode = "Semi",
+	Smooth = false,
+	SmoothPower = 35,
+	Next = 0,
+	Current = nil,
+	Shot = nil,
+	Target = nil,
+	Circle = nil,
+	CircleStroke = nil,
+	Toggle = nil,
+	ModeDropdown = nil,
+	SliderRadius = nil,
+	SliderDelay = nil,
+	SmoothToggle = nil,
+	SliderSmooth = nil,
+}
+
+local TRIGGER_TORSO = { "UpperTorso", "Torso", "LowerTorso", "Chest", "Hips" }
 
 function Trigger.params()
 	local params = RaycastParams.new()
@@ -1465,28 +1546,60 @@ function Trigger.params()
 	return params
 end
 
-function Trigger.pick(center)
-	local camera = workspace.CurrentCamera
-	if not camera then return nil end
+function Trigger.visible(part, camera)
+	if not part or not part.Parent then return false end
+	local origin = camera.CFrame.Position
+	local delta = part.Position - origin
+	local length = delta.Magnitude
+	if length > 500 or length < 0.6 then return false end
+	local result = workspace:Raycast(origin, delta.Unit * (length - 0.4), Trigger.params())
+	if not result then return true end
+	return result.Instance:IsDescendantOf(part.Parent)
+end
+
+function Trigger.aimParts(character)
+	local list = {}
+	local head = character:FindFirstChild("Head")
+	if head and head:IsA("BasePart") and head.Transparency < 0.95 then
+		list[#list + 1] = head
+	end
+	for _, name in ipairs(TRIGGER_TORSO) do
+		local part = character:FindFirstChild(name)
+		if part and part:IsA("BasePart") and part.Transparency < 0.95 then
+			list[#list + 1] = part
+		end
+	end
+	if #list == 0 then
+		local root = Jump.root(character)
+		if root then list[1] = root end
+	end
+	return list
+end
+
+function Trigger.pick(center, camera)
 	local chars = workspace:FindFirstChild("Characters")
-	if not chars then return nil end
-	local best, bestDist = nil, math.huge
-	for _, char in ipairs(chars:GetChildren()) do
-		if char:IsA("Model") and char ~= LocalPlayer.Character and char:GetAttribute("Dead") ~= true then
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") and part.Transparency < 0.95 then
-					local sp, on = camera:WorldToViewportPoint(part.Position)
-					if on and sp.Z > 0 then
-						local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-						if d <= Trigger.Radius and d < bestDist then
-							best, bestDist = part, d
+	if not chars then return nil, nil end
+	local best, bestChar, bestScore = nil, nil, math.huge
+	for _, character in ipairs(chars:GetChildren()) do
+		if character:IsA("Model") and character ~= LocalPlayer.Character and character:GetAttribute("Dead") ~= true then
+			local parts = Trigger.aimParts(character)
+			for index, part in ipairs(parts) do
+				local sp, on = camera:WorldToViewportPoint(part.Position)
+				if on and sp.Z > 0 then
+					local dist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+					if dist <= Trigger.Radius then
+						local score = dist + (index - 1) * 26
+						if score < bestScore then
+							best, bestChar, bestScore = part, character, score
 						end
 					end
 				end
 			end
 		end
 	end
-	return best
+	if not best then return nil, nil end
+	if not Trigger.visible(best, camera) then return nil, nil end
+	return best, bestChar
 end
 
 function Trigger.fire()
@@ -1499,49 +1612,117 @@ function Trigger.fire()
 	end)
 end
 
+function Trigger.reset()
+	Trigger.Target = nil
+	Trigger.Current = nil
+	Trigger.Shot = nil
+end
+
 function Trigger.step()
-	if not Trigger.Enabled then return end
-	if gui.Toggled or GuiService.MenuIsOpen then return end
-	if UserInputService:GetFocusedTextBox() then return end
-	local now = os.clock()
-	if now < Trigger.Next then return end
 	local camera = workspace.CurrentCamera
+	if Trigger.Circle then
+		local showCircle = Trigger.Enabled and not gui.Toggled
+		Trigger.Circle.Visible = showCircle
+		if showCircle then
+			Trigger.Circle.Size = UDim2.fromOffset(Trigger.Radius * 2, Trigger.Radius * 2)
+		end
+	end
+	if not Trigger.Enabled then
+		Trigger.reset()
+		return
+	end
+	if gui.Toggled or GuiService.MenuIsOpen then
+		Trigger.Target = nil
+		return
+	end
+	if UserInputService:GetFocusedTextBox() then return end
 	if not camera then return end
+
 	local viewport = camera.ViewportSize
 	local center = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
-	local target = Trigger.pick(center)
-	if not target then return end
-	local origin = camera.CFrame.Position
-	local delta = target.Position - origin
-	if delta.Magnitude < 0.5 then return end
-	local result = workspace:Raycast(origin, delta.Unit * math.min(delta.Magnitude + 2, 1000), Trigger.params())
-	if not result then return end
-	local chars = workspace:FindFirstChild("Characters")
-	if not (chars and result.Instance:IsDescendantOf(chars)) then return end
+	local target, character = Trigger.pick(center, camera)
+
+	if not target then
+		Trigger.reset()
+		return
+	end
+	Trigger.Target = target
+
+	if Trigger.Current ~= character then
+		Trigger.Current = character
+		Trigger.Shot = nil
+		Trigger.Next = os.clock() + 0.05
+	end
+
+	if Trigger.Mode == "Semi" and Trigger.Shot == character then return end
+
+	local now = os.clock()
+	if now < Trigger.Next then return end
 	Trigger.fire()
+	Trigger.Shot = character
 	Trigger.Next = now + Trigger.Delay / 1000
 end
 
 bind(RunService.RenderStepped, Trigger.step)
 
+RunService:BindToRenderStep("KittenTriggerAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	if not (Trigger.Enabled and Trigger.Smooth) then return end
+	local target = Trigger.Target
+	if not target or not target.Parent then return end
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+	local desired = CFrame.lookAt(camera.CFrame.Position, target.Position)
+	local alpha = clamp((Trigger.SmoothPower / 100) * dt * 20, 0.02, 1)
+	camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+end)
+
 do
 	section(combatPage, "Trigger Bot")
+
+	Trigger.Circle = create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(Trigger.Radius * 2, Trigger.Radius * 2),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 4,
+	}, screen)
+	create("UICorner", { CornerRadius = UDim.new(1, 0) }, Trigger.Circle)
+	Trigger.CircleStroke = stroke(Trigger.Circle, C.Accent, 1.5, 0.3)
+
 	Trigger.Toggle = makeToggle(combatPage, "Включить Trigger Bot", false, function(v)
 		Trigger.Enabled = v
 		Trigger.Next = 0
+		Trigger.reset()
 		if v then notify("Trigger", "Trigger Bot включён") end
 		Persist.queue()
 	end)
-	Trigger.SliderRadius = makeSlider(combatPage, "Радиус захвата", 2, 24, 6, "px", function(v)
+	Trigger.ModeDropdown = makeDropdown(combatPage, "Режим", { "Semi", "Auto" }, "Semi", function(v)
+		Trigger.Mode = v
+		Trigger.reset()
+		Persist.queue()
+	end)
+	Trigger.SliderRadius = makeSlider(combatPage, "Радиус захвата", 20, 400, 130, "px", function(v)
 		Trigger.Radius = v
 		Persist.queue()
 	end)
-	Trigger.SliderDelay = makeSlider(combatPage, "Задержка выстрела", 20, 400, 90, "ms", function(v)
+	Trigger.SliderDelay = makeSlider(combatPage, "Задержка между выстрелами", 40, 600, 120, "ms", function(v)
 		Trigger.Delay = v
 		Persist.queue()
 	end)
+
+	section(combatPage, "Доводка")
+	Trigger.SmoothToggle = makeToggle(combatPage, "Доводка прицела", false, function(v)
+		Trigger.Smooth = v
+		Persist.queue()
+	end)
+	Trigger.SliderSmooth = makeSlider(combatPage, "Сила доводки", 5, 100, 35, "%", function(v)
+		Trigger.SmoothPower = v
+		Persist.queue()
+	end)
+
 	section(combatPage, "Инфо")
-	makeLabel(combatPage, "Стреляет сам, когда прицел попадает на врага и линия видимости чистая. Пока меню открыто — не стреляет.\nРадиус меньше — точнее, но позже реакция. Задержка ограничивает темп.")
+	makeLabel(combatPage, "Круг показывает зону, внутри которой бот берёт цель. Приоритет — голова, затем корпус, обязательна чистая линия видимости.\nSemi — один выстрел на захват, Auto — очередь с задержкой. Доводка плавно тянет прицел к цели, 100% — жёстко, 15–25% — почти незаметно.")
 end
 
 ---------------------------------------------------------------------------
@@ -1966,7 +2147,7 @@ local function collectConfig()
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 6,
+		version = 7,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
@@ -1991,6 +2172,9 @@ local function collectConfig()
 			triggerEnabled = Trigger.Enabled,
 			triggerRadius = Trigger.Radius,
 			triggerDelay = Trigger.Delay,
+			triggerMode = Trigger.Mode,
+			triggerSmooth = Trigger.Smooth,
+			triggerSmoothPower = Trigger.SmoothPower,
 		},
 	}
 end
@@ -2086,11 +2270,19 @@ local function applyConfig(data)
 	if Jump.Toggle then Jump.Toggle:Set(st.jumpEnabled == true) end
 
 	if type(st.triggerRadius) == "number" and Trigger.SliderRadius then
-		Trigger.SliderRadius:Set(st.triggerRadius)
+		Trigger.SliderRadius:Set(clamp(st.triggerRadius, 20, 400))
 	end
 	if type(st.triggerDelay) == "number" and Trigger.SliderDelay then
-		Trigger.SliderDelay:Set(st.triggerDelay)
+		Trigger.SliderDelay:Set(clamp(st.triggerDelay, 40, 600))
 	end
+	if type(st.triggerMode) == "string" and Trigger.ModeDropdown then
+		Trigger.ModeDropdown:Set(st.triggerMode)
+		Trigger.Mode = st.triggerMode
+	end
+	if type(st.triggerSmoothPower) == "number" and Trigger.SliderSmooth then
+		Trigger.SliderSmooth:Set(clamp(st.triggerSmoothPower, 5, 100))
+	end
+	if Trigger.SmoothToggle then Trigger.SmoothToggle:Set(st.triggerSmooth == true) end
 	if Trigger.Toggle then Trigger.Toggle:Set(st.triggerEnabled == true) end
 
 	UpdateInventoryNames()
@@ -2291,6 +2483,7 @@ function gui:Unload()
 	if viewmodelLib and Skins.Originals.ViewmodelNew then
 		viewmodelLib.new = Skins.Originals.ViewmodelNew
 	end
+	pcall(function() RunService:UnbindFromRenderStep("KittenTriggerAim") end)
 	Walls.Rebinding = false
 	Jump.Rebinding = false
 	pcall(Walls.restore)
