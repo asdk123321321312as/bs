@@ -1,5 +1,5 @@
 --[[  KittenScript for Blox Strike
-      Camera FOV · Auto BunnyHop · ESP · SkinChanger
+      Camera FOV · Auto BunnyHop · ESP · SkinChanger · Wall Transparency
       Toggle menu: RightShift
 ]]
 
@@ -978,6 +978,150 @@ do
 			camera.FieldOfView = Fov.Value
 		end
 	end)
+end
+
+---------------------------------------------------------------------------
+-- Вкладка Visuals: прозрачные стены по бинду
+---------------------------------------------------------------------------
+local Walls = {
+	Enabled = false,
+	Amount = 0.55,
+	Key = Enum.KeyCode.X,
+	Rebinding = false,
+	Busy = false,
+	Parts = {},
+	Watcher = nil,
+	Token = 0,
+	Toggle = nil,
+	BindLabel = nil,
+	Slider = nil,
+}
+
+function Walls.target(t)
+	return math.min(1, t + (1 - t) * Walls.Amount)
+end
+
+function Walls.eligible(part)
+	if not part:IsA("BasePart") then return false end
+	if part:IsA("Terrain") then return false end
+	if Walls.Parts[part] then return false end
+	local character = LocalPlayer.Character
+	if character and part:IsDescendantOf(character) then return false end
+	local camera = workspace.CurrentCamera
+	if camera and part:IsDescendantOf(camera) then return false end
+	local chars = workspace:FindFirstChild("Characters")
+	if chars and part:IsDescendantOf(chars) then return false end
+	if part.Transparency >= 0.995 then return false end
+	return true
+end
+
+function Walls.track(part)
+	local orig = part.Transparency
+	local applied = Walls.target(orig)
+	Walls.Parts[part] = { orig = orig, applied = applied }
+	part.Transparency = applied
+end
+
+function Walls.apply()
+	local count = 0
+	for _, part in ipairs(workspace:GetDescendants()) do
+		if Walls.eligible(part) then
+			pcall(Walls.track, part)
+			count = count + 1
+		end
+	end
+	return count
+end
+
+function Walls.restore()
+	for part, data in next, Walls.Parts do
+		if part and part.Parent then
+			pcall(function()
+				if math.abs(part.Transparency - data.applied) < 0.01 then
+					part.Transparency = data.orig
+				end
+			end)
+		end
+	end
+	table.clear(Walls.Parts)
+	if Walls.Watcher then
+		pcall(function() Walls.Watcher:Disconnect() end)
+		Walls.Watcher = nil
+	end
+	Walls.Token = Walls.Token + 1
+end
+
+function Walls.refresh()
+	if not Walls.Enabled then return end
+	for part, data in next, Walls.Parts do
+		if part and part.Parent then
+			data.applied = Walls.target(data.orig)
+			pcall(function() part.Transparency = data.applied end)
+		end
+	end
+	Walls.apply()
+end
+
+function Walls.startWatcher()
+	if Walls.Watcher then return end
+	Walls.Watcher = workspace.DescendantAdded:Connect(function(desc)
+		if not Walls.Enabled then return end
+		task.defer(function()
+			if Walls.Enabled and desc.Parent and Walls.eligible(desc) then
+				pcall(Walls.track, desc)
+			end
+		end)
+	end)
+	Walls.Token = Walls.Token + 1
+	local token = Walls.Token
+	task.spawn(function()
+		while Walls.Enabled and Walls.Token == token do
+			task.wait(1.5)
+			if Walls.Enabled and Walls.Token == token then Walls.apply() end
+		end
+	end)
+end
+
+function Walls.paint()
+	if Walls.BindLabel then
+		Walls.BindLabel.Text = Walls.Rebinding and "Нажми клавишу..." or ("Бинд: " .. Walls.Key.Name)
+	end
+end
+
+function Walls.set(state)
+	state = state and true or false
+	Walls.Enabled = state
+	if Walls.Toggle and Walls.Toggle:Get() ~= state then
+		Walls.Busy = true
+		Walls.Toggle:Set(state)
+		Walls.Busy = false
+	end
+	if state then
+		Walls.apply()
+		Walls.startWatcher()
+	else
+		Walls.restore()
+	end
+	Persist.queue()
+end
+
+do
+	section(visualPage, "Стены")
+	Walls.Toggle = makeToggle(visualPage, "Прозрачные стены", false, function(v)
+		if not Walls.Busy then Walls.set(v) end
+	end)
+	Walls.Slider = makeSlider(visualPage, "Прозрачность стен", 5, 95, 55, "%", function(v)
+		Walls.Amount = v / 100
+		if Walls.Enabled then Walls.refresh() end
+		Persist.queue()
+	end)
+	local bindRow = makeButton(visualPage, "Сменить бинд", function()
+		Walls.Rebinding = true
+		Walls.paint()
+	end)
+	Walls.BindLabel = bindRow:FindFirstChildOfClass("TextLabel")
+	Walls.paint()
+	makeLabel(visualPage, "Клавиша переключает прозрачность стен на лету. 95% — почти полный волхак, 30% — мягкий эффект. Персонажи, оружие и вьюмодель остаются непрозрачными.")
 end
 
 ---------------------------------------------------------------------------
@@ -2396,7 +2540,7 @@ local function collectConfig()
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 4,
+		version = 5,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
@@ -2411,6 +2555,9 @@ local function collectConfig()
 			fovValue = Fov.Value,
 			bhopEnabled = Bhop.Enabled,
 			bhopMode = Bhop.Mode,
+			wallsEnabled = Walls.Enabled,
+			wallsAmount = math.floor(Walls.Amount * 100 + 0.5),
+			wallsKey = Walls.Key.Name,
 		},
 	}
 end
@@ -2476,6 +2623,19 @@ local function applyConfig(data)
 	if fovToggle then fovToggle:Set(st.fovEnabled == true) end
 	if type(st.bhopMode) == "string" and bhopModeDropdown then bhopModeDropdown:Set(st.bhopMode) end
 	if bhopToggle then bhopToggle:Set(st.bhopEnabled == true) end
+
+	if type(st.wallsAmount) == "number" then
+		Walls.Amount = clamp(st.wallsAmount, 5, 95) / 100
+		if Walls.Slider then pcall(function() Walls.Slider:Set(math.floor(Walls.Amount * 100 + 0.5)) end) end
+	end
+	if type(st.wallsKey) == "string" then
+		local okKey, keyCode = pcall(function() return Enum.KeyCode[st.wallsKey] end)
+		if okKey and keyCode then
+			Walls.Key = keyCode
+			Walls.paint()
+		end
+	end
+	if Walls.Toggle then Walls.Toggle:Set(st.wallsEnabled == true) end
 
 	UpdateInventoryNames()
 	task.spawn(ApplySkin)
@@ -2550,7 +2710,7 @@ do
 			Persist.autosave = v
 			if v then Persist.queue() end
 		end)
-		makeLabel(configPage, "Файл: " .. CONFIG_FILE .. "\nСкины, нож, перчатки, FOV и BHop пишутся автоматически при изменении.")
+		makeLabel(configPage, "Файл: " .. CONFIG_FILE .. "\nСкины, нож, перчатки, FOV, стены и BHop пишутся автоматически при изменении.")
 	else
 		makeLabel(configPage, "Экзекьютор без файловых функций — сохранение недоступно.")
 		makeButton(configPage, "Reset All Skins", resetConfig)
@@ -2597,9 +2757,26 @@ mini.MouseButton1Click:Connect(function() setMenu(true) end)
 closeButton.MouseButton1Click:Connect(function() setMenu(false) end)
 
 bind(UserInputService.InputBegan, function(input, processed)
+	if Walls.Rebinding and input.UserInputType == Enum.UserInputType.Keyboard then
+		if input.KeyCode == Enum.KeyCode.Escape then
+			Walls.Rebinding = false
+			Walls.paint()
+		else
+			Walls.Key = input.KeyCode
+			Walls.Rebinding = false
+			Walls.paint()
+			Persist.queue()
+		end
+		return
+	end
 	if processed then return end
-	if input.KeyCode == Enum.KeyCode.RightShift and not UserInputService:GetFocusedTextBox() then
+	if UserInputService:GetFocusedTextBox() then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then
 		setMenu(not gui.Toggled)
+		return
+	end
+	if input.KeyCode == Walls.Key then
+		Walls.set(not Walls.Enabled)
 	end
 end)
 
@@ -2626,6 +2803,8 @@ function gui:Unload()
 		viewmodelLib.new = Skins.Originals.ViewmodelNew
 	end
 	for instance in next, espObjects do removeESPObjects(instance) end
+	Walls.Rebinding = false
+	pcall(Walls.restore)
 	local camera = workspace.CurrentCamera
 	if camera and Fov.Original then camera.FieldOfView = Fov.Original end
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
