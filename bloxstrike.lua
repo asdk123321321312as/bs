@@ -1,5 +1,5 @@
 --[[  KittenScript for Blox Strike
-      Camera FOV · Camera Smooth · Wall Transparency · FPS Boost · BunnyHop + Air Control · High Jump · Aimbot · SkinChanger
+      Camera FOV · Wall Transparency · FPS Boost · BunnyHop + Air Control · High Jump · Aimbot · SkinChanger
       Toggle menu: RightShift
 ]]
 
@@ -921,7 +921,7 @@ local function makeSubTabs(host, names)
 end
 
 ---------------------------------------------------------------------------
--- FOV + камера
+-- FOV
 ---------------------------------------------------------------------------
 local Fov = { Enabled = false, Value = 90, Original = nil }
 local fovToggle, fovSlider
@@ -941,9 +941,6 @@ local function isScoped()
 	return false
 end
 
-local Cam = { Smooth = 0.3, Bob = 0.3, Roll = 0.25 }
-local smoothCF = nil
-
 do
 	section(visualPage, "Камера")
 	fovToggle = makeToggle(visualPage, "Включить FOV", false, function(v)
@@ -960,18 +957,6 @@ do
 		Fov.Value = v
 		Persist.queue()
 	end)
-	makeSlider(visualPage, "Плавность", 0, 90, 30, "%", function(v)
-		Cam.Smooth = v / 100
-		Persist.queue()
-	end)
-	makeSlider(visualPage, "Покачивание", 0, 100, 30, "%", function(v)
-		Cam.Bob = v / 100
-		Persist.queue()
-	end)
-	makeSlider(visualPage, "Крен на стрейфе", 0, 100, 25, "%", function(v)
-		Cam.Roll = v / 100
-		Persist.queue()
-	end)
 
 	bind(RunService.RenderStepped, function()
 		local camera = workspace.CurrentCamera
@@ -983,40 +968,6 @@ do
 		end
 	end)
 end
-
-RunService:BindToRenderStep("KittenCam", Enum.RenderPriority.Camera.Value + 2, function(dt)
-	if Cam.Smooth <= 0 and Cam.Bob <= 0 and Cam.Roll <= 0 then
-		smoothCF = nil
-		return
-	end
-	local camera = workspace.CurrentCamera
-	if not camera then return end
-	local target = camera.CFrame
-	if not smoothCF then smoothCF = target end
-	if Cam.Smooth > 0 then
-		local alpha = clamp((1 - Cam.Smooth) * dt * 22, 0.03, 1)
-		smoothCF = smoothCF:Lerp(target, alpha)
-	else
-		smoothCF = target
-	end
-	local cf = smoothCF
-	if Cam.Bob > 0 then
-		local t = os.clock()
-		cf = cf * CFrame.new(
-			math.cos(t * 3.4) * 0.014 * Cam.Bob,
-			math.sin(t * 6.8) * 0.02 * Cam.Bob,
-			0
-		)
-	end
-	if Cam.Roll > 0 then
-		local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if humanoid and humanoid.MoveDirection.Magnitude > 0.05 then
-			local side = camera.CFrame.RightVector:Dot(humanoid.MoveDirection)
-			cf = cf * CFrame.Angles(0, 0, -side * math.rad(3.5) * Cam.Roll)
-		end
-	end
-	camera.CFrame = cf
-end)
 
 ---------------------------------------------------------------------------
 -- Стены
@@ -1106,7 +1057,7 @@ function Walls.startWatcher()
 		if not Walls.Enabled then return end
 		task.defer(function()
 			if Walls.Enabled and desc.Parent and Walls.eligible(desc) then
-				pcall(Walls.track, desc)
+				pcall(Walls.Track, desc)
 			end
 		end)
 	end)
@@ -1172,6 +1123,14 @@ local function fpsStrip(inst, store)
 			store.casts[inst] = true
 			inst.CastShadow = false
 		end
+		if inst.Material ~= Enum.Material.SmoothPlastic then
+			store.mats[inst] = inst.Material
+			inst.Material = Enum.Material.SmoothPlastic
+		end
+		if inst.Reflectance > 0 then
+			store.refs[inst] = inst.Reflectance
+			inst.Reflectance = 0
+		end
 	elseif inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
 		or inst:IsA("Smoke") or inst:IsA("Fire") then
 		if inst.Enabled then
@@ -1183,6 +1142,9 @@ local function fpsStrip(inst, store)
 			store.lights[inst] = true
 			inst.Enabled = false
 		end
+	elseif inst:IsA("Sky") and inst.Parent == Lighting then
+		store.sky[inst] = true
+		inst.Parent = store.skyFolder
 	end
 end
 
@@ -1195,13 +1157,20 @@ function Fps.apply()
 		casts = {},
 		emitters = {},
 		lights = {},
+		mats = {},
+		refs = {},
+		sky = {},
+		skyFolder = nil,
 		shadows = Lighting.GlobalShadows,
 		softness = Lighting.ShadowSoftness,
 		diffuse = Lighting.EnvironmentDiffuseScale,
 		specular = Lighting.EnvironmentSpecularScale,
+		fogStart = Lighting.FogStart,
+		fogEnd = Lighting.FogEnd,
 		decoration = workspace.Terrain.Decoration,
 		waveSize = workspace.Terrain.WaterWaveSize,
 		waveSpeed = workspace.Terrain.WaterWaveSpeed,
+		wind = workspace.GlobalWind,
 		quality = nil,
 		detail = nil,
 		far = nil,
@@ -1226,9 +1195,12 @@ function Fps.apply()
 	pcall(function() Lighting.ShadowSoftness = 0 end)
 	pcall(function() Lighting.EnvironmentDiffuseScale = 0 end)
 	pcall(function() Lighting.EnvironmentSpecularScale = 0 end)
+	pcall(function() Lighting.FogEnd = 420 end)
+	pcall(function() Lighting.FogStart = 60 end)
 	pcall(function() workspace.Terrain.Decoration = false end)
 	pcall(function() workspace.Terrain.WaterWaveSize = 0 end)
 	pcall(function() workspace.Terrain.WaterWaveSpeed = 0 end)
+	pcall(function() workspace.GlobalWind = Vector3.zero end)
 	pcall(function()
 		local ugs = UserSettings():GetService("UserGameSettings")
 		store.quality = ugs.SavedQualityLevel
@@ -1242,12 +1214,31 @@ function Fps.apply()
 	local camera = workspace.CurrentCamera
 	if camera then
 		store.far = camera.FarPlane
-		pcall(function() camera.FarPlane = 600 end)
+		pcall(function() camera.FarPlane = 450 end)
 	end
-	for _, inst in ipairs(workspace:GetDescendants()) do
-		pcall(fpsStrip, inst, store)
-	end
+	local folder = Instance.new("Folder")
+	folder.Name = "KittenBoostSky"
+	folder.Parent = Lighting
+	store.skyFolder = folder
 	Fps.Store = store
+
+	-- порциями, чтобы не вешать кадр на большой карте
+	local token = Fps.Token
+	task.spawn(function()
+		local list = workspace:GetDescendants()
+		local index = 1
+		local total = #list
+		while index <= total do
+			if not Fps.Store or Fps.Token ~= token then return end
+			local last = math.min(index + 260, total)
+			for i = index, last do
+				local inst = list[i]
+				if inst and inst.Parent then pcall(fpsStrip, inst, store) end
+			end
+			index = last + 1
+			task.wait()
+		end
+	end)
 end
 
 function Fps.restore()
@@ -1273,22 +1264,32 @@ function Fps.restore()
 	for part in next, store.casts do
 		if part and part.Parent then pcall(function() part.CastShadow = true end) end
 	end
+	for part, material in next, store.mats do
+		if part and part.Parent then pcall(function() part.Material = material end) end
+	end
+	for part, value in next, store.refs do
+		if part and part.Parent then pcall(function() part.Reflectance = value end) end
+	end
 	for emitter in next, store.emitters do
 		if emitter and emitter.Parent then pcall(function() emitter.Enabled = true end) end
 	end
 	for light in next, store.lights do
 		if light and light.Parent then pcall(function() light.Enabled = true end) end
 	end
-	table.clear(store.casts)
-	table.clear(store.emitters)
-	table.clear(store.lights)
+	for sky in next, store.sky do
+		if sky and sky.Parent == store.skyFolder then pcall(function() sky.Parent = Lighting end) end
+	end
+	if store.skyFolder then pcall(function() store.skyFolder:Destroy() end) end
 	pcall(function() Lighting.GlobalShadows = store.shadows end)
 	pcall(function() Lighting.ShadowSoftness = store.softness end)
 	pcall(function() Lighting.EnvironmentDiffuseScale = store.diffuse end)
 	pcall(function() Lighting.EnvironmentSpecularScale = store.specular end)
+	pcall(function() Lighting.FogStart = store.fogStart end)
+	pcall(function() Lighting.FogEnd = store.fogEnd end)
 	pcall(function() workspace.Terrain.Decoration = store.decoration end)
 	pcall(function() workspace.Terrain.WaterWaveSize = store.waveSize end)
 	pcall(function() workspace.Terrain.WaterWaveSpeed = store.waveSpeed end)
+	pcall(function() workspace.GlobalWind = store.wind end)
 	if store.quality then
 		pcall(function()
 			UserSettings():GetService("UserGameSettings").SavedQualityLevel = store.quality
@@ -1325,8 +1326,8 @@ function Fps.set(state)
 				pcall(function() Lighting.GlobalShadows = false end)
 				pcall(function() workspace.Terrain.Decoration = false end)
 				local camera = workspace.CurrentCamera
-				if camera and camera.FarPlane > 600 then
-					pcall(function() camera.FarPlane = 600 end)
+				if camera and camera.FarPlane > 450 then
+					pcall(function() camera.FarPlane = 450 end)
 				end
 				for _, obj in ipairs(Lighting:GetChildren()) do
 					if obj:IsA("PostEffect") and obj.Enabled then
@@ -2377,7 +2378,7 @@ local function collectConfig()
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 18,
+		version = 19,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
@@ -2390,9 +2391,6 @@ local function collectConfig()
 		settings = {
 			fovEnabled = Fov.Enabled,
 			fovValue = Fov.Value,
-			camSmooth = math.floor(Cam.Smooth * 100 + 0.5),
-			camBob = math.floor(Cam.Bob * 100 + 0.5),
-			camRoll = math.floor(Cam.Roll * 100 + 0.5),
 			bhopEnabled = Bhop.Enabled,
 			bhopMode = Bhop.Mode,
 			airEnabled = Air.Enabled,
@@ -2475,9 +2473,6 @@ local function applyConfig(data)
 	local st = data.settings or {}
 	if type(st.fovValue) == "number" and fovSlider then fovSlider:Set(st.fovValue) end
 	if fovToggle then fovToggle:Set(st.fovEnabled == true) end
-	if type(st.camSmooth) == "number" then Cam.Smooth = clamp(st.camSmooth, 0, 90) / 100 end
-	if type(st.camBob) == "number" then Cam.Bob = clamp(st.camBob, 0, 100) / 100 end
-	if type(st.camRoll) == "number" then Cam.Roll = clamp(st.camRoll, 0, 100) / 100 end
 	if type(st.bhopMode) == "string" and bhopModeDropdown then bhopModeDropdown:Set(st.bhopMode) end
 	if type(st.airPower) == "number" then Air.Power = clamp(st.airPower, 105, 260) / 100 end
 	if type(st.airAccel) == "number" then Air.Accel = clamp(st.airAccel, 5, 120) end
@@ -2693,7 +2688,6 @@ function gui:Unload()
 		viewmodelLib.new = Skins.Originals.ViewmodelNew
 	end
 	pcall(function() RunService:UnbindFromRenderStep("KittenAim") end)
-	pcall(function() RunService:UnbindFromRenderStep("KittenCam") end)
 	Walls.Rebinding = false
 	pcall(Walls.restore)
 	pcall(Jump.detach)
