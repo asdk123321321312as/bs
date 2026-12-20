@@ -1,9 +1,9 @@
 --[[  KittenScript for Blox Strike
-      Camera FOV · Wall Transparency · FPS Boost · Auto BunnyHop + Air Accel · High Jump · Trigger Bot + Aim Assist · SkinChanger
+      Camera FOV · Wall Transparency · FPS Boost · BunnyHop + Air Control · High Jump · Trigger Bot + Aim Assist · SkinChanger
       Toggle menu: RightShift
 ]]
 
-local Players = game:GetService("Players")
+local Players = game:GetService("Players") -- авпвапвап
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -20,7 +20,7 @@ if env.KittenScript and type(env.KittenScript.Unload) == "function" then
 end
 
 ---------------------------------------------------------------------------
--- Палитра: нежно-розовый / белый
+-- Палитра
 ---------------------------------------------------------------------------
 local C = {
 	BgTop      = Color3.fromRGB(255, 246, 250),
@@ -35,6 +35,7 @@ local C = {
 	Dim        = Color3.fromRGB(168, 124, 144),
 	Off        = Color3.fromRGB(240, 215, 226),
 	White      = Color3.fromRGB(255, 255, 255),
+	Lock       = Color3.fromRGB(96, 226, 132),
 }
 
 local clamp = math.clamp
@@ -845,7 +846,7 @@ local function makeColor(parent, text, default, callback)
 end
 
 ---------------------------------------------------------------------------
--- Под-вкладки (для разбиения Skins)
+-- Под-вкладки
 ---------------------------------------------------------------------------
 local function makeSubTabs(host, names)
 	local bar = create("Frame", {
@@ -934,7 +935,7 @@ local function makeSubTabs(host, names)
 end
 
 ---------------------------------------------------------------------------
--- Вкладка Visuals (FOV) — не мешает оптике
+-- FOV
 ---------------------------------------------------------------------------
 local Fov = { Enabled = false, Value = 90, Original = nil }
 local fovToggle, fovSlider
@@ -984,7 +985,7 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Вкладка Visuals: прозрачные стены по бинду
+-- Стены
 ---------------------------------------------------------------------------
 local Walls = {
 	Enabled = false,
@@ -1124,7 +1125,7 @@ do
 	end)
 	Walls.BindLabel = bindRow:FindFirstChildOfClass("TextLabel")
 	Walls.paint()
-	makeLabel(visualPage, "Клавиша переключает прозрачность стен на лету. 95% — почти полный волхак, 30% — мягкий эффект. Персонажи, оружие и вьюмодель остаются непрозрачными.")
+	makeLabel(visualPage, "Клавиша переключает прозрачность стен на лету. 95% — почти полный волхак, 30% — мягкий эффект.")
 end
 
 ---------------------------------------------------------------------------
@@ -1193,9 +1194,7 @@ end
 function Fps.set(state)
 	state = state and true or false
 	Fps.Enabled = state
-	if Fps.Toggle and Fps.Toggle:Get() ~= state then
-		Fps.Toggle:Set(state)
-	end
+	if Fps.Toggle and Fps.Toggle:Get() ~= state then Fps.Toggle:Set(state) end
 	if state then Fps.apply() else Fps.restore() end
 	Persist.queue()
 end
@@ -1211,11 +1210,11 @@ do
 			Persist.queue()
 		end
 	end)
-	makeLabel(visualPage, "Гасит постобработку, тени и качество рендера. Качество графики переключается на низкое — вернуть можно выключением.")
+	makeLabel(visualPage, "Гасит постобработку, тени и качество рендера.")
 end
 
 ---------------------------------------------------------------------------
--- Вкладка Movement: Auto BunnyHop
+-- BunnyHop
 ---------------------------------------------------------------------------
 local Bhop = {
 	Enabled = false,
@@ -1226,8 +1225,7 @@ local Bhop = {
 	PauseWithMenu = false,
 	Hooked = false,
 	Air = false,
-	AirSpeed = 1.25,
-	BaseSpeed = 16,
+	AirPower = 1.25,
 	AirToggle = nil,
 	AirSlider = nil,
 }
@@ -1296,6 +1294,9 @@ local function installBhop()
 				modified.Buttons = BhopState.Buttons.with(input.Buttons, BhopState.Buttons.Jump, jump)
 				BhopState.LastDown = jump
 				if jump and Bhop.CrouchJump then crouchJump() end
+				if Bhop.Air and not state.OnGround and modified.Move and modified.Move.Magnitude > 0.05 then
+					modified.Move = modified.Move * 1.6
+				end
 				return modified
 			end)
 			if success then return result end
@@ -1340,30 +1341,27 @@ do
 	section(movePage, "Auto BunnyHop")
 	bhopToggle = makeToggle(movePage, "Включить Auto BunnyHop", false, function(v)
 		Bhop.Enabled = v
-		if v and not Bhop.Hooked then
-			notify("BHop", "Резервный режим — хук ещё не готов")
-		end
+		if v and not Bhop.Hooked then notify("BHop", "Резервный режим — хук ещё не готов") end
 		Persist.queue()
 	end)
 	bhopModeDropdown = makeDropdown(movePage, "Режим", { "Auto", "Hold" }, "Auto", function(v)
 		Bhop.Mode = v
 		Persist.queue()
 	end)
-	Bhop.AirToggle = makeToggle(movePage, "Ускорение в воздухе", false, function(v)
+	Bhop.AirToggle = makeToggle(movePage, "Управление в воздухе", false, function(v)
 		Bhop.Air = v
 		Persist.queue()
 	end)
-	Bhop.AirSlider = makeSlider(movePage, "Предел разгона", 105, 200, 125, "%", function(v)
-		Bhop.AirSpeed = v / 100
+	Bhop.AirSlider = makeSlider(movePage, "Предел скорости в воздухе", 105, 250, 130, "%", function(v)
+		Bhop.AirPower = v / 100
 		Persist.queue()
 	end)
-
 	section(movePage, "Инфо")
-	makeLabel(movePage, "Auto — прыгает сам при касании земли.\nHold — только пока зажата кнопка прыжка.\nJump на колесо и стрейфы A/D держат скорость.\nРазгон в воздухе подтягивает горизонтальную скорость к пределу от вашей наземной.")
+	makeLabel(movePage, "Auto — прыгает сам при касании земли, Hold — только по кнопке прыжка.\nУправление в воздухе держит горизонталь через силу и разгоняет в сторону нажатия — с включённым бхопом даёт набор скорости на стрейфах.")
 end
 
 ---------------------------------------------------------------------------
--- Вкладка Movement: высокий прыжок по бинду
+-- Прыжок
 ---------------------------------------------------------------------------
 local Jump = {
 	Enabled = false,
@@ -1407,7 +1405,13 @@ end
 
 function Jump.grounded(character, root, humanoid)
 	if humanoid then
-		return humanoid.FloorMaterial ~= Enum.Material.Air
+		local ok, state = pcall(function() return humanoid:GetState() end)
+		if ok then
+			if state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping then
+				return false
+			end
+		end
+		if humanoid.FloorMaterial ~= Enum.Material.Air then return true end
 	end
 	if not root then return true end
 	local params = RaycastParams.new()
@@ -1416,7 +1420,7 @@ function Jump.grounded(character, root, humanoid)
 	local ignore = { character }
 	if workspace.CurrentCamera then table.insert(ignore, workspace.CurrentCamera) end
 	params.FilterDescendantsInstances = ignore
-	return workspace:Raycast(root.Position, Vector3.new(0, -7, 0), params) ~= nil
+	return workspace:Raycast(root.Position, Vector3.new(0, -8, 0), params) ~= nil
 end
 
 function Jump.capture(character)
@@ -1499,45 +1503,10 @@ bind(RunService.Stepped, function()
 			root.AssemblyLinearVelocity = Vector3.new(velocity.X, target, velocity.Z)
 			if Jump.Hits == 0 then
 				Jump.Hits = 1
-				notify("High Jump", "Импульс применён — высота " .. math.floor(Jump.Power * 100) .. "%")
+				notify("High Jump", "Импульс применён")
 			end
 		end
 	end
-end)
-
----------------------------------------------------------------------------
--- Разгон в воздухе при бхопе
----------------------------------------------------------------------------
-bind(RunService.Stepped, function(_, dt)
-	if not (Bhop.Enabled and Bhop.Air) then return end
-	local character = LocalPlayer.Character
-	if not character then return end
-	local humanoid = Jump.humanoid(character)
-	local root = Jump.root(character)
-	if not root then return end
-
-	if Jump.grounded(character, root, humanoid) then
-		if humanoid and humanoid.WalkSpeed > 0 then Bhop.BaseSpeed = humanoid.WalkSpeed end
-		return
-	end
-
-	local direction = humanoid and humanoid.MoveDirection or Vector3.zero
-	if direction.Magnitude < 0.05 then return end
-	direction = direction.Unit
-
-	local velocity = root.AssemblyLinearVelocity
-	local horizontal = Vector3.new(velocity.X, 0, velocity.Z)
-	local speed = horizontal.Magnitude
-	local target = (Bhop.BaseSpeed or 16) * Bhop.AirSpeed
-	if speed >= target then return end
-
-	local step = math.min(target - speed, 55 * dt)
-	local dir = direction
-	if speed > 0.5 then
-		dir = (horizontal.Unit:Lerp(direction, 0.4)).Unit
-	end
-	local newSpeed = math.min(target, speed + step)
-	root.AssemblyLinearVelocity = Vector3.new(dir.X * newSpeed, velocity.Y, dir.Z * newSpeed)
 end)
 
 if LocalPlayer.Character then
@@ -1562,41 +1531,144 @@ do
 	end)
 	Jump.BindLabel = jumpBind:FindFirstChildOfClass("TextLabel")
 	Jump.paint()
-	makeLabel(movePage, "Импульс дожимается 0.3 с и перебивает скорость движка. При первом срабатывании придёт уведомление — если его нет, прыжок не детектится, подними силу и проверь бинд.")
+	makeLabel(movePage, "Импульс дожимается 0.3 с и перебивает скорость движка.")
 end
 
 ---------------------------------------------------------------------------
--- Вкладка Combat: Trigger Bot + доводка
+-- Управление в воздухе (LinearVelocity, планарный режим)
+---------------------------------------------------------------------------
+local Air = { Speed = 0, Dir = Vector3.zero, Constraint = nil, Attachment = nil, Root = nil }
+
+function Air.clear()
+	if Air.Constraint then pcall(function() Air.Constraint:Destroy() end) end
+	if Air.Attachment then pcall(function() Air.Attachment:Destroy() end) end
+	Air.Constraint, Air.Attachment, Air.Root = nil, nil, nil
+	Air.Speed = 0
+end
+
+function Air.build(root)
+	Air.clear()
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "KittenAirAttach"
+	attachment.Parent = root
+	local velocity = Instance.new("LinearVelocity")
+	velocity.Name = "KittenAirVelocity"
+	velocity.Attachment0 = attachment
+	velocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+	velocity.PrimaryTangentAxis = Vector3.new(1, 0, 0)
+	velocity.SecondaryTangentAxis = Vector3.new(0, 0, 1)
+	velocity.ForceLimitsEnabled = false
+	velocity.MaxForce = 1e7
+	velocity.PlaneVelocity = Vector2.zero
+	velocity.Parent = root
+	Air.Attachment, Air.Constraint, Air.Root = attachment, velocity, root
+	return true
+end
+
+bind(RunService.Heartbeat, function(_, dt)
+	if not (Bhop.Enabled and Bhop.Air) then
+		if Air.Constraint then Air.clear() end
+		return
+	end
+
+	local character = LocalPlayer.Character
+	local root = character and Jump.root(character)
+	local humanoid = character and Jump.humanoid(character)
+	if not root then
+		if Air.Constraint then Air.clear() end
+		return
+	end
+
+	local grounded = Jump.grounded(character, root, humanoid)
+	if grounded then
+		Air.Speed = 0
+		if Air.Constraint then Air.Constraint.Enabled = false end
+		return
+	end
+
+	if Air.Root ~= root or not (Air.Constraint and Air.Constraint.Parent) then
+		if not Air.build(root) then return end
+	end
+	Air.Constraint.Enabled = true
+
+	local base = humanoid and humanoid.WalkSpeed or 16
+	if base <= 0 then base = 16 end
+	local limit = base * Bhop.AirPower
+
+	local velocity = root.AssemblyLinearVelocity
+	local horizontal = Vector3.new(velocity.X, 0, velocity.Z)
+	local currentSpeed = horizontal.Magnitude
+	if Air.Speed <= 0 then Air.Speed = currentSpeed end
+
+	local direction = humanoid and humanoid.MoveDirection or Vector3.zero
+	if direction.Magnitude > 0.05 then
+		direction = direction.Unit
+		Air.Dir = direction
+	else
+		direction = Air.Dir
+	end
+
+	local target = math.min(limit, Air.Speed + 65 * dt)
+	if currentSpeed > target then target = currentSpeed end
+	Air.Speed = math.min(target, math.max(Air.Speed, currentSpeed))
+	if Air.Speed > limit then Air.Speed = math.max(limit, currentSpeed) end
+
+	local dir = direction
+	if dir.Magnitude < 0.05 then
+		if currentSpeed > 0.05 then dir = horizontal.Unit else return end
+	elseif currentSpeed > 0.5 then
+		dir = (horizontal.Unit:Lerp(direction, 0.45)).Unit
+	end
+
+	local plane = Vector2.new(dir.X * Air.Speed, dir.Z * Air.Speed)
+	Air.Constraint.PlaneVelocity = plane
+	root.AssemblyLinearVelocity = Vector3.new(plane.X, velocity.Y, plane.Y)
+end)
+
+---------------------------------------------------------------------------
+-- Trigger Bot
 ---------------------------------------------------------------------------
 local Trigger = {
 	Enabled = false,
 	Radius = 130,
-	Delay = 60,
+	Delay = 55,
 	Mode = "Semi",
+	Burst = 3,
 	Smooth = false,
-	SmoothPower = 40,
+	SmoothPower = 45,
 	TeamCheck = true,
+	Predict = 0.12,
+	HoldBind = false,
+	HoldKey = Enum.KeyCode.E,
+	Holding = true,
+	Rebinding = false,
 	Next = 0,
 	LastScan = 0,
+	BurstLeft = 0,
 	Current = nil,
 	Shot = nil,
 	Target = nil,
 	AimPoint = nil,
 	Circle = nil,
 	CircleStroke = nil,
+	Dot = nil,
 	CircleSize = 0,
 	Toggle = nil,
 	ModeDropdown = nil,
 	SliderRadius = nil,
 	SliderDelay = nil,
-	SmoothToggle = nil,
+	SliderBurst = nil,
 	SliderSmooth = nil,
+	SliderPredict = nil,
+	SmoothToggle = nil,
 	TeamToggle = nil,
+	HoldToggle = nil,
+	HoldLabel = nil,
 }
 
 local TRIGGER_TORSO = { "UpperTorso", "Torso", "LowerTorso", "Chest", "Hips" }
 local triggerPartCache = setmetatable({}, { __mode = "k" })
-local TRIGGER_SCAN_GAP = 0.04
+local TRIGGER_SCAN_GAP = 0.03
 
 function Trigger.params()
 	local params = RaycastParams.new()
@@ -1634,6 +1706,70 @@ function Trigger.characterOf(instance, chars)
 	return current
 end
 
+function Trigger.accept(character)
+	if not character or character == LocalPlayer.Character then return false end
+	if character:GetAttribute("Dead") == true then return false end
+	if Trigger.TeamCheck and Trigger.isAlly(character) then return false end
+	return true
+end
+
+function Trigger.aimParts(character)
+	local cached = triggerPartCache[character]
+	if cached and os.clock() - cached.t < 0.3 then return cached.list end
+	local list = {}
+	local head = character:FindFirstChild("Head")
+	if head and head:IsA("BasePart") and head.Transparency < 0.95 then list[#list + 1] = head end
+	for _, name in ipairs(TRIGGER_TORSO) do
+		local part = character:FindFirstChild(name)
+		if part and part:IsA("BasePart") and part.Transparency < 0.95 then list[#list + 1] = part end
+	end
+	if #list == 0 then
+		local root = Jump.root(character)
+		if root then list[1] = root end
+	end
+	triggerPartCache[character] = { list = list, t = os.clock() }
+	return list
+end
+
+function Trigger.cast(origin, direction, chars)
+	local result = workspace:Raycast(origin, direction, Trigger.params())
+	if not result then return nil end
+	local character = Trigger.characterOf(result.Instance, chars)
+	if not Trigger.accept(character) then return nil end
+	return result, character
+end
+
+function Trigger.acquire(camera)
+	local chars = workspace:FindFirstChild("Characters")
+	if not chars then return nil end
+
+	local direct, directChar = Trigger.cast(camera.CFrame.Position, camera.CFrame.LookVector * 500, chars)
+	if direct then return direct, directChar end
+
+	local viewport = camera.ViewportSize
+	local center = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+	local best, bestChar, bestDist = nil, nil, math.huge
+	local rings = { Trigger.Radius * 0.45, Trigger.Radius * 0.8, Trigger.Radius }
+	for _, radius in ipairs(rings) do
+		local steps = 6
+		for i = 1, steps do
+			local angle = (i / steps) * math.pi * 2
+			local point = center + Vector2.new(math.cos(angle), math.sin(angle)) * radius
+			local ray = camera:ViewportPointToRay(point.X, point.Y)
+			local result, character = Trigger.cast(ray.Origin, ray.Direction * 500, chars)
+			if result then
+				local screen = Vector2.new(point.X, point.Y)
+				local dist = (screen - center).Magnitude
+				if dist < bestDist then
+					best, bestChar, bestDist = result, character, dist
+				end
+			end
+		end
+		if best then break end
+	end
+	return best, bestChar
+end
+
 function Trigger.surfacePoint(part, camera)
 	if not part or not part.Parent then return nil end
 	local localPoint = part.CFrame:PointToObjectSpace(camera.CFrame.Position)
@@ -1644,81 +1780,6 @@ function Trigger.surfacePoint(part, camera)
 		clamp(localPoint.Z, -half.Z, half.Z)
 	)
 	return part.CFrame:PointToWorldSpace(localPoint)
-end
-
-function Trigger.aimParts(character)
-	local cached = triggerPartCache[character]
-	if cached and os.clock() - cached.t < 0.3 then
-		return cached.list
-	end
-	local list = {}
-	local head = character:FindFirstChild("Head")
-	if head and head:IsA("BasePart") and head.Transparency < 0.95 then
-		list[#list + 1] = head
-	end
-	for _, name in ipairs(TRIGGER_TORSO) do
-		local part = character:FindFirstChild(name)
-		if part and part:IsA("BasePart") and part.Transparency < 0.95 then
-			list[#list + 1] = part
-		end
-	end
-	if #list == 0 then
-		local root = Jump.root(character)
-		if root then list[1] = root end
-	end
-	triggerPartCache[character] = { list = list, t = os.clock() }
-	return list
-end
-
-function Trigger.accept(character)
-	if not character or character == LocalPlayer.Character then return false end
-	if character:GetAttribute("Dead") == true then return false end
-	if Trigger.TeamCheck and Trigger.isAlly(character) then return false end
-	return true
-end
-
--- точный путь: что реально под прицелом
-function Trigger.centerHit(camera)
-	local origin = camera.CFrame.Position
-	local result = workspace:Raycast(origin, camera.CFrame.LookVector * 500, Trigger.params())
-	if not result then return nil, nil end
-	local chars = workspace:FindFirstChild("Characters")
-	if not chars then return nil, nil end
-	local character = Trigger.characterOf(result.Instance, chars)
-	if not Trigger.accept(character) then return nil, nil end
-	return result.Instance, character
-end
-
--- запасной путь: ближайшая видимая часть в радиусе
-function Trigger.pick(center, camera)
-	local chars = workspace:FindFirstChild("Characters")
-	if not chars then return nil, nil end
-	local best, bestChar, bestScore = nil, nil, math.huge
-	for _, character in ipairs(chars:GetChildren()) do
-		if character:IsA("Model") and Trigger.accept(character) then
-			local parts = Trigger.aimParts(character)
-			for index, part in ipairs(parts) do
-				local sp, on = camera:WorldToViewportPoint(part.Position)
-				if on and sp.Z > 0 then
-					local dist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-					if dist <= Trigger.Radius then
-						local score = dist + (index - 1) * 26
-						if score < bestScore then
-							best, bestChar, bestScore = part, character, score
-						end
-					end
-				end
-			end
-		end
-	end
-	if not best then return nil, nil end
-	local origin = camera.CFrame.Position
-	local delta = best.Position - origin
-	local length = delta.Magnitude
-	if length < 0.6 then return best, bestChar end
-	local result = workspace:Raycast(origin, delta.Unit * (length - 0.4), Trigger.params())
-	if result and not result.Instance:IsDescendantOf(bestChar) then return nil, nil end
-	return best, bestChar
 end
 
 function Trigger.fire()
@@ -1734,21 +1795,23 @@ function Trigger.reset()
 	Trigger.AimPoint = nil
 	Trigger.Current = nil
 	Trigger.Shot = nil
+	Trigger.BurstLeft = 0
 end
 
-function Trigger.shoot(character, now)
-	Trigger.fire()
-	Trigger.Shot = character
-	Trigger.Next = now + Trigger.Delay / 1000
+function Trigger.paintHold()
+	if Trigger.HoldLabel then
+		Trigger.HoldLabel.Text = Trigger.Rebinding and "Нажми клавишу..." or ("Клавиша: " .. Trigger.HoldKey.Name)
+	end
 end
 
 function Trigger.step()
 	local camera = workspace.CurrentCamera
 
 	if Trigger.Circle then
-		local showCircle = Trigger.Enabled and not gui.Toggled
-		Trigger.Circle.Visible = showCircle
-		if showCircle and Trigger.CircleSize ~= Trigger.Radius then
+		local show = Trigger.Enabled and not gui.Toggled
+		Trigger.Circle.Visible = show
+		if Trigger.Dot then Trigger.Dot.Visible = show end
+		if show and Trigger.CircleSize ~= Trigger.Radius then
 			Trigger.CircleSize = Trigger.Radius
 			Trigger.Circle.Size = UDim2.fromOffset(Trigger.Radius * 2, Trigger.Radius * 2)
 		end
@@ -1766,45 +1829,71 @@ function Trigger.step()
 	if not camera then return end
 
 	local now = os.clock()
+	local active = (not Trigger.HoldBind) or Trigger.Holding
 
-	-- приоритет: центр прицела, стреляем в этом же кадре
-	local direct, directChar = Trigger.centerHit(camera)
+	-- быстрый путь: центр прицела каждый кадр
+	local direct, directChar = Trigger.cast(camera.CFrame.Position, camera.CFrame.LookVector * 500, workspace:FindFirstChild("Characters") or workspace)
 	if direct then
-		Trigger.Target = direct
-		Trigger.AimPoint = Trigger.surfacePoint(direct, camera)
+		local point = direct.Position
+		if Trigger.Predict > 0 and directChar then
+			local root = Jump.root(directChar)
+			if root then
+				point = point + root.AssemblyLinearVelocity * Trigger.Predict
+			end
+		end
+		Trigger.Target = direct.Instance
+		Trigger.AimPoint = point
 		if Trigger.Current ~= directChar then
 			Trigger.Current = directChar
 			Trigger.Shot = nil
+			Trigger.BurstLeft = Trigger.Burst
 			Trigger.Next = now
 		end
+		if Trigger.CircleStroke then Trigger.CircleStroke.Color = C.Lock end
+		if Trigger.Dot then Trigger.Dot.BackgroundColor3 = C.Lock end
+		if not active then return end
 		if Trigger.Mode == "Semi" and Trigger.Shot == directChar then return end
+		if Trigger.Mode == "Burst" and Trigger.Shot == directChar and Trigger.BurstLeft <= 0 then return end
 		if now < Trigger.Next then return end
-		Trigger.shoot(directChar, now)
+		Trigger.fire()
+		Trigger.Shot = directChar
+		if Trigger.Mode == "Burst" then Trigger.BurstLeft = math.max(0, Trigger.BurstLeft - 1) end
+		Trigger.Next = now + Trigger.Delay / 1000
 		return
 	end
 
-	-- запасной путь, с прореживанием
+	if Trigger.CircleStroke then Trigger.CircleStroke.Color = C.Accent end
+	if Trigger.Dot then Trigger.Dot.BackgroundColor3 = C.Accent end
+
 	if now - Trigger.LastScan < TRIGGER_SCAN_GAP then return end
 	Trigger.LastScan = now
 
-	local viewport = camera.ViewportSize
-	local center = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
-	local target, character = Trigger.pick(center, camera)
-	if not target then
+	local result, character = Trigger.acquire(camera)
+	if not result then
 		Trigger.reset()
 		return
 	end
-	Trigger.Target = target
-	Trigger.AimPoint = Trigger.surfacePoint(target, camera)
-
+	local point = result.Position
+	if Trigger.Predict > 0 and character then
+		local root = Jump.root(character)
+		if root then point = point + root.AssemblyLinearVelocity * Trigger.Predict end
+	end
+	Trigger.Target = result.Instance
+	Trigger.AimPoint = point
 	if Trigger.Current ~= character then
 		Trigger.Current = character
 		Trigger.Shot = nil
+		Trigger.BurstLeft = Trigger.Burst
 		Trigger.Next = now
 	end
+	if not active then return end
 	if Trigger.Mode == "Semi" and Trigger.Shot == character then return end
+	if Trigger.Mode == "Burst" and Trigger.Shot == character and Trigger.BurstLeft <= 0 then return end
 	if now < Trigger.Next then return end
-	Trigger.shoot(character, now)
+	Trigger.fire()
+	Trigger.Shot = character
+	if Trigger.Mode == "Burst" then Trigger.BurstLeft = math.max(0, Trigger.BurstLeft - 1) end
+	Trigger.Next = now + Trigger.Delay / 1000
 end
 
 bind(RunService.RenderStepped, Trigger.step)
@@ -1814,12 +1903,17 @@ RunService:BindToRenderStep("KittenTriggerAim", Enum.RenderPriority.Camera.Value
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 	local point = Trigger.AimPoint
-	if not point and Trigger.Target and Trigger.Target.Parent then
-		point = Trigger.Target.Position
+	if not point then
+		local target = Trigger.Target
+		if target and target.Parent then point = target.Position else return end
 	end
-	if not point then return end
-	local desired = CFrame.lookAt(camera.CFrame.Position, point)
-	local alpha = clamp((Trigger.SmoothPower / 100) * dt * 22, 0.05, 1)
+	local origin = camera.CFrame.Position
+	local delta = point - origin
+	if delta.Magnitude < 1 then return end
+	local angle = math.deg(math.acos(clamp(camera.CFrame.LookVector:Dot(delta.Unit), -1, 1)))
+	if angle < 0.25 then return end
+	local desired = CFrame.lookAt(origin, point)
+	local alpha = clamp((Trigger.SmoothPower / 100) * dt * 25, 0.06, 1)
 	camera.CFrame = camera.CFrame:Lerp(desired, alpha)
 end)
 
@@ -1836,6 +1930,16 @@ do
 	}, screen)
 	create("UICorner", { CornerRadius = UDim.new(1, 0) }, Trigger.Circle)
 	Trigger.CircleStroke = stroke(Trigger.Circle, C.Accent, 1.5, 0.3)
+	Trigger.Dot = create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(4, 4),
+		BackgroundColor3 = C.Accent,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 4,
+	}, screen)
+	corner(Trigger.Dot, 2)
 
 	Trigger.Toggle = makeToggle(combatPage, "Включить Trigger Bot", false, function(v)
 		Trigger.Enabled = v
@@ -1845,17 +1949,21 @@ do
 		if v then notify("Trigger", "Trigger Bot включён") end
 		Persist.queue()
 	end)
-	Trigger.ModeDropdown = makeDropdown(combatPage, "Режим", { "Semi", "Auto" }, "Semi", function(v)
+	Trigger.ModeDropdown = makeDropdown(combatPage, "Режим", { "Semi", "Burst", "Auto" }, "Semi", function(v)
 		Trigger.Mode = v
 		Trigger.reset()
 		Persist.queue()
 	end)
-	Trigger.SliderRadius = makeSlider(combatPage, "Радиус захвата", 20, 400, 130, "px", function(v)
+	Trigger.SliderRadius = makeSlider(combatPage, "Радиус поиска", 20, 400, 130, "px", function(v)
 		Trigger.Radius = v
 		Persist.queue()
 	end)
-	Trigger.SliderDelay = makeSlider(combatPage, "Задержка между выстрелами", 10, 400, 60, "ms", function(v)
+	Trigger.SliderDelay = makeSlider(combatPage, "Пауза между выстрелами", 10, 400, 55, "ms", function(v)
 		Trigger.Delay = v
+		Persist.queue()
+	end)
+	Trigger.SliderBurst = makeSlider(combatPage, "Длина очереди", 1, 10, 3, " шт", function(v)
+		Trigger.Burst = v
 		Persist.queue()
 	end)
 	Trigger.TeamToggle = makeToggle(combatPage, "Игнорировать союзников", true, function(v)
@@ -1869,17 +1977,34 @@ do
 		Trigger.Smooth = v
 		Persist.queue()
 	end)
-	Trigger.SliderSmooth = makeSlider(combatPage, "Сила доводки", 5, 100, 40, "%", function(v)
+	Trigger.SliderSmooth = makeSlider(combatPage, "Сила доводки", 5, 100, 45, "%", function(v)
 		Trigger.SmoothPower = v
 		Persist.queue()
 	end)
+	Trigger.SliderPredict = makeSlider(combatPage, "Предсказание", 0, 300, 120, "ms", function(v)
+		Trigger.Predict = v / 1000
+		Persist.queue()
+	end)
+
+	section(combatPage, "Активация")
+	Trigger.HoldToggle = makeToggle(combatPage, "Только по удержанию", false, function(v)
+		Trigger.HoldBind = v
+		Trigger.Holding = not v
+		Persist.queue()
+	end)
+	local holdRow = makeButton(combatPage, "Сменить клавишу", function()
+		Trigger.Rebinding = true
+		Trigger.paintHold()
+	end)
+	Trigger.HoldLabel = holdRow:FindFirstChildOfClass("TextLabel")
+	Trigger.paintHold()
 
 	section(combatPage, "Инфо")
-	makeLabel(combatPage, "Сначала проверяется точка под прицелом — попадание по телу стреляет в тот же кадр, без задержки. Круг работает как запасная зона, когда прицел рядом с целью: приоритет у головы, затем корпуса, линия видимости обязательна.\nДоводка ведёт по ближайшей видимой кромке силуэта, а не в центр модели, поэтому не перетаскивает прицел за спину. Союзники определяются по команде, при её отсутствии — по бронежилету.")
+	makeLabel(combatPage, "Каждый кадр проверяется точка под прицелом — попадание по телу стреляет мгновенно. Если прицел рядом, поиск идёт веером лучей по кольцам радиуса, приоритет у головы.\nSemi — один выстрел на цель, Burst — короткая очередь, Auto — непрерывно по паузе. Предсказание сдвигает точку доводки по скорости цели. Круг и точка зеленеют при захвате.")
 end
 
 ---------------------------------------------------------------------------
--- Skins: состояние и скинченджер
+-- Skins
 ---------------------------------------------------------------------------
 local Skins = {
 	Root = nil,
@@ -2148,7 +2273,7 @@ local function InitSkinHooks()
 end
 
 ---------------------------------------------------------------------------
--- Skins: UI (под-вкладки)
+-- Skins UI
 ---------------------------------------------------------------------------
 local skinHandles, knifeHandles, gloveHandles, skinRows = {}, {}, {}, {}
 local skinToggle, knifeToggle, gloveToggle, knifeModelDropdown, gloveModelDropdown
@@ -2233,7 +2358,7 @@ do
 			end
 		end
 	else
-		makeLabel(knifePage, "Смена ножей недоступна на этом экзекьюторе (нужен hookfunction).")
+		makeLabel(knifePage, "Смена ножей недоступна на этом экзекьюторе.")
 	end
 
 	section(glovePage, "Перчатки")
@@ -2300,7 +2425,7 @@ local function collectConfig()
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 9,
+		version = 10,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
@@ -2316,7 +2441,7 @@ local function collectConfig()
 			bhopEnabled = Bhop.Enabled,
 			bhopMode = Bhop.Mode,
 			bhopAir = Bhop.Air,
-			bhopAirSpeed = math.floor(Bhop.AirSpeed * 100 + 0.5),
+			bhopAirPower = math.floor(Bhop.AirPower * 100 + 0.5),
 			wallsEnabled = Walls.Enabled,
 			wallsAmount = math.floor(Walls.Amount * 100 + 0.5),
 			wallsKey = Walls.Key.Name,
@@ -2328,9 +2453,13 @@ local function collectConfig()
 			triggerRadius = Trigger.Radius,
 			triggerDelay = Trigger.Delay,
 			triggerMode = Trigger.Mode,
+			triggerBurst = Trigger.Burst,
 			triggerSmooth = Trigger.Smooth,
 			triggerSmoothPower = Trigger.SmoothPower,
+			triggerPredict = math.floor(Trigger.Predict * 1000 + 0.5),
 			triggerTeamCheck = Trigger.TeamCheck,
+			triggerHoldBind = Trigger.HoldBind,
+			triggerHoldKey = Trigger.HoldKey.Name,
 		},
 	}
 end
@@ -2395,9 +2524,7 @@ local function applyConfig(data)
 	if type(st.fovValue) == "number" and fovSlider then fovSlider:Set(st.fovValue) end
 	if fovToggle then fovToggle:Set(st.fovEnabled == true) end
 	if type(st.bhopMode) == "string" and bhopModeDropdown then bhopModeDropdown:Set(st.bhopMode) end
-	if type(st.bhopAirSpeed) == "number" and Bhop.AirSlider then
-		Bhop.AirSlider:Set(clamp(st.bhopAirSpeed, 105, 200))
-	end
+	if type(st.bhopAirPower) == "number" and Bhop.AirSlider then Bhop.AirSlider:Set(clamp(st.bhopAirPower, 105, 250)) end
 	if Bhop.AirToggle then Bhop.AirToggle:Set(st.bhopAir == true) end
 	if bhopToggle then bhopToggle:Set(st.bhopEnabled == true) end
 
@@ -2435,6 +2562,9 @@ local function applyConfig(data)
 	if type(st.triggerDelay) == "number" and Trigger.SliderDelay then
 		Trigger.SliderDelay:Set(clamp(st.triggerDelay, 10, 400))
 	end
+	if type(st.triggerBurst) == "number" and Trigger.SliderBurst then
+		Trigger.SliderBurst:Set(clamp(st.triggerBurst, 1, 10))
+	end
 	if type(st.triggerMode) == "string" and Trigger.ModeDropdown then
 		Trigger.ModeDropdown:Set(st.triggerMode)
 		Trigger.Mode = st.triggerMode
@@ -2442,7 +2572,18 @@ local function applyConfig(data)
 	if type(st.triggerSmoothPower) == "number" and Trigger.SliderSmooth then
 		Trigger.SliderSmooth:Set(clamp(st.triggerSmoothPower, 5, 100))
 	end
+	if type(st.triggerPredict) == "number" and Trigger.SliderPredict then
+		Trigger.SliderPredict:Set(clamp(st.triggerPredict, 0, 300))
+	end
 	if Trigger.TeamToggle then Trigger.TeamToggle:Set(st.triggerTeamCheck ~= false) end
+	if type(st.triggerHoldKey) == "string" then
+		local okKey, keyCode = pcall(function() return Enum.KeyCode[st.triggerHoldKey] end)
+		if okKey and keyCode then
+			Trigger.HoldKey = keyCode
+			Trigger.paintHold()
+		end
+	end
+	if Trigger.HoldToggle then Trigger.HoldToggle:Set(st.triggerHoldBind == true) end
 	if Trigger.SmoothToggle then Trigger.SmoothToggle:Set(st.triggerSmooth == true) end
 	if Trigger.Toggle then Trigger.Toggle:Set(st.triggerEnabled == true) end
 
@@ -2519,14 +2660,14 @@ do
 			Persist.autosave = v
 			if v then Persist.queue() end
 		end)
-		makeLabel(configPage, "Файл: " .. CONFIG_FILE .. "\nСкины, нож, перчатки, FOV, стены, FPS, прыжок, бхоп и триггер пишутся автоматически при изменении.")
+		makeLabel(configPage, "Файл: " .. CONFIG_FILE)
 	else
 		makeLabel(configPage, "Экзекьютор без файловых функций — сохранение недоступно.")
 		makeButton(configPage, "Reset All Skins", resetConfig)
 	end
 
 	section(configPage, "Инфо")
-	makeLabel(configPage, "Скины накатываются на вьюмодель каждые 0.5 с. Нож подменяется на уровне модуля Viewmodel, поэтому чужая модель видна сразу после респавна.")
+	makeLabel(configPage, "Скины накатываются на вьюмодель каждые 0.5 с. Нож подменяется на уровне модуля Viewmodel.")
 end
 
 task.spawn(function()
@@ -2541,7 +2682,7 @@ task.spawn(function()
 end)
 
 ---------------------------------------------------------------------------
--- Курсор в меню (всегда активно)
+-- Курсор
 ---------------------------------------------------------------------------
 local function forceCursor()
 	if not gui.Toggled then return end
@@ -2557,7 +2698,7 @@ bind(RunService.RenderStepped, forceCursor)
 bind(UserInputService:GetPropertyChangedSignal("MouseBehavior"), forceCursor)
 
 ---------------------------------------------------------------------------
--- Открытие / закрытие
+-- Меню
 ---------------------------------------------------------------------------
 local function setMenu(state)
 	gui.Toggled = state
@@ -2583,29 +2724,31 @@ mini.MouseButton1Click:Connect(function() setMenu(true) end)
 closeButton.MouseButton1Click:Connect(function() setMenu(false) end)
 
 bind(UserInputService.InputBegan, function(input, processed)
-	if Walls.Rebinding and input.UserInputType == Enum.UserInputType.Keyboard then
-		if input.KeyCode == Enum.KeyCode.Escape then
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		if Walls.Rebinding then
 			Walls.Rebinding = false
-			Walls.paint()
-		else
-			Walls.Key = input.KeyCode
-			Walls.Rebinding = false
+			if input.KeyCode ~= Enum.KeyCode.Escape then Walls.Key = input.KeyCode end
 			Walls.paint()
 			Persist.queue()
+			return
 		end
-		return
-	end
-	if Jump.Rebinding and input.UserInputType == Enum.UserInputType.Keyboard then
-		if input.KeyCode == Enum.KeyCode.Escape then
+		if Jump.Rebinding then
 			Jump.Rebinding = false
-			Jump.paint()
-		else
-			Jump.Key = input.KeyCode
-			Jump.Rebinding = false
+			if input.KeyCode ~= Enum.KeyCode.Escape then Jump.Key = input.KeyCode end
 			Jump.paint()
 			Persist.queue()
+			return
 		end
-		return
+		if Trigger.Rebinding then
+			Trigger.Rebinding = false
+			if input.KeyCode ~= Enum.KeyCode.Escape then Trigger.HoldKey = input.KeyCode end
+			Trigger.paintHold()
+			Persist.queue()
+			return
+		end
+		if Trigger.HoldBind and input.KeyCode == Trigger.HoldKey then
+			Trigger.Holding = true
+		end
 	end
 	if processed then return end
 	if UserInputService:GetFocusedTextBox() then return end
@@ -2619,6 +2762,12 @@ bind(UserInputService.InputBegan, function(input, processed)
 	end
 	if input.KeyCode == Jump.Key then
 		Jump.set(not Jump.Enabled)
+	end
+end)
+
+bind(UserInputService.InputEnded, function(input)
+	if input.UserInputType == Enum.UserInputType.Keyboard and Trigger.HoldBind and input.KeyCode == Trigger.HoldKey then
+		Trigger.Holding = false
 	end
 end)
 
@@ -2647,8 +2796,10 @@ function gui:Unload()
 	pcall(function() RunService:UnbindFromRenderStep("KittenTriggerAim") end)
 	Walls.Rebinding = false
 	Jump.Rebinding = false
+	Trigger.Rebinding = false
 	pcall(Walls.restore)
 	pcall(Jump.detach)
+	pcall(Air.clear)
 	pcall(Fps.restore)
 	local camera = workspace.CurrentCamera
 	if camera and Fov.Original then camera.FieldOfView = Fov.Original end
