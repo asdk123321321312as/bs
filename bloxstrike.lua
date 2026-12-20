@@ -1,4 +1,4 @@
---[[  KittenScript for Blox Strike
+--[[  KittenScript for Blox Strike -- пппп
       Camera FOV · Auto BunnyHop · ESP · SkinChanger · Wall Transparency
       Toggle menu: RightShift
 ]]
