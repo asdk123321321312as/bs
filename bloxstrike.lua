@@ -1,6 +1,6 @@
---[[ KittenScript v2 — Blox Strike
+--[[ KittenScript v4 — Blox Strike
       FOV · Стены · Смоки · Флешки · FPS · BHop · Air Strafe · High Jump · Aimbot · Скины
-      Меню: RightShift -- хуй
+      Меню: RightShift
 ]]
 
 local Players = game:GetService("Players")
@@ -19,9 +19,6 @@ if env.KittenScript and type(env.KittenScript.Unload) == "function" then
 	pcall(function() env.KittenScript:Unload() end)
 end
 
----------------------------------------------------------------------------
--- Палитра
----------------------------------------------------------------------------
 local C = {
 	BgTop      = Color3.fromRGB(255, 246, 250),
 	BgBottom   = Color3.fromRGB(255, 214, 232),
@@ -40,6 +37,7 @@ local C = {
 
 local clamp = math.clamp
 local floor = math.floor
+local clock = os.clock
 
 local Connections = {}
 local function bind(signal, fn)
@@ -81,7 +79,7 @@ end
 local Persist = { autosave = true, queue = function() end }
 
 ---------------------------------------------------------------------------
--- Общие хелперы (общие для боя и движения)
+-- Общие хелперы
 ---------------------------------------------------------------------------
 local ROOT_NAMES = { "HumanoidRootPart", "Root", "RootPart", "Hips", "Torso", "UpperTorso", "LowerTorso" }
 
@@ -103,8 +101,7 @@ local groundParams = RaycastParams.new()
 groundParams.FilterType = Enum.RaycastFilterType.Exclude
 groundParams.IgnoreWater = true
 
--- «На земле» больше не врёт в воздухе: сначала состояние, потом короткий зонд
-function isGrounded(character, root, humanoid)
+local function isGrounded(character, root, humanoid)
 	if humanoid then
 		local ok, state = pcall(function() return humanoid:GetState() end)
 		if ok and (state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping) then
@@ -120,11 +117,6 @@ function isGrounded(character, root, humanoid)
 	return workspace:Raycast(root.Position, Vector3.new(0, -3.2, 0), groundParams) ~= nil
 end
 
-local function hasVest(character)
-	local armor = character and character:FindFirstChild("CharacterArmor")
-	return armor ~= nil and armor:FindFirstChild("VestDetails") ~= nil
-end
-
 local function isAlly(character)
 	local myChar = LocalPlayer.Character
 	if not myChar or not character then return false end
@@ -134,17 +126,11 @@ local function isAlly(character)
 		local otherTeam = player and (player:GetAttribute("Team") or player:GetAttribute("TeamId"))
 		if otherTeam ~= nil then return otherTeam == myTeam end
 	end
-	return hasVest(myChar) == hasVest(character)
-end
-
-local function isEnemy(character)
-	if not character or character == LocalPlayer.Character then return false end
-	if character:GetAttribute("Dead") == true then return false end
-	return true
-end
-
-local function getCharacters()
-	return workspace:FindFirstChild("Characters")
+	local mine = myChar:FindFirstChild("CharacterArmor")
+	local mineVest = mine ~= nil and mine:FindFirstChild("VestDetails") ~= nil
+	local armor = character:FindFirstChild("CharacterArmor")
+	local vest = armor ~= nil and armor:FindFirstChild("VestDetails") ~= nil
+	return mineVest == vest
 end
 
 ---------------------------------------------------------------------------
@@ -236,7 +222,7 @@ create("TextLabel", {
 create("Frame", { Size = UDim2.new(0, 4, 1, -12), Position = UDim2.fromOffset(0, 6), BackgroundColor3 = C.Accent, BorderSizePixel = 0 }, mini)
 
 ---------------------------------------------------------------------------
--- Тень + окно
+-- Окно
 ---------------------------------------------------------------------------
 local shadow = create("Frame", {
 	AnchorPoint = Vector2.new(0.5, 0.5),
@@ -490,20 +476,6 @@ local function section(parent, text)
 		TextColor3 = C.AccentDeep,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = string.upper(text),
-	}, parent)
-end
-
-local function makeLabel(parent, text)
-	return create("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 0),
-		BackgroundTransparency = 1,
-		Font = Enum.Font.Gotham,
-		TextSize = 10,
-		TextColor3 = C.Dim,
-		TextWrapped = true,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Text = text,
 	}, parent)
 end
 
@@ -764,7 +736,6 @@ local function makeDropdown(parent, text, options, default, callback)
 			label.Text = title
 		end,
 		Get = function() return value end,
-		Close = close,
 		Row = r,
 	}
 end
@@ -813,9 +784,6 @@ local function makeSearch(parent, placeholder, onChanged)
 	return box
 end
 
----------------------------------------------------------------------------
--- Под-вкладки
----------------------------------------------------------------------------
 local function makeSubTabs(host, names)
 	local bar = create("Frame", {
 		Size = UDim2.new(1, -12, 0, 30),
@@ -903,48 +871,80 @@ local function makeSubTabs(host, names)
 end
 
 ---------------------------------------------------------------------------
+-- Бинды
+---------------------------------------------------------------------------
+local binds = { Walls = nil, Jump = nil, Aim = nil }
+
+local function paintBinds()
+	if binds.Walls then
+		binds.Walls.Text = Walls.Rebinding and "Нажми клавишу..." or ("Бинд: " .. Walls.Key.Name)
+	end
+	if binds.Jump then
+		binds.Jump.Text = Jump.Rebinding and "Нажми клавишу..." or ("Бинд: " .. Jump.Key.Name)
+	end
+	if binds.Aim then
+		binds.Aim.Text = Aim.Rebinding and "Нажми клавишу..." or ("Клавиша: " .. Aim.Key.Name)
+	end
+end
+
+---------------------------------------------------------------------------
 -- FOV
 ---------------------------------------------------------------------------
-local Fov = { Enabled = false, Value = 90, Original = nil }
-local fovToggle, fovSlider
-local scopeRef = nil
+local Fov = { Enabled = false, Value = 90, Original = nil, Toggle = nil, Slider = nil }
+local scopeCache, scopeAt = {}, 0
 
 local function isScoped()
-	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-	if not playerGui then return false end
-	if scopeRef and scopeRef.Parent then
-		return scopeRef.Visible == true
+	local now = clock()
+	if now - scopeAt > 0.5 then
+		scopeAt = now
+		table.clear(scopeCache)
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			for _, d in ipairs(pg:GetDescendants()) do
+				if d:IsA("GuiObject") and d.Name:lower():find("scope") then
+					scopeCache[#scopeCache + 1] = d
+				end
+			end
+		end
 	end
-	local ok, scope = pcall(function() return playerGui.MainGui.Gameplay.Middle.SniperScope end)
-	if ok and scope then
-		scopeRef = scope
-		return scope.Visible == true
+	for _, d in ipairs(scopeCache) do
+		if d.Parent and d.Visible then return true end
 	end
-	return false
+	return LocalPlayer:GetAttribute("Scoped") == true
 end
 
 do
 	section(visualPage, "Камера")
-	fovToggle = makeToggle(visualPage, "Включить FOV", false, function(v)
+	Fov.Toggle = makeToggle(visualPage, "Включить FOV", false, function(v)
 		Fov.Enabled = v
 		local camera = workspace.CurrentCamera
-		if v then
-			if camera and not isScoped() then Fov.Original = camera.FieldOfView end
-		elseif camera and Fov.Original then
-			camera.FieldOfView = Fov.Original
+		if camera then
+			if v then
+				if Fov.Original == nil then Fov.Original = camera.FieldOfView end
+				if not isScoped() then camera.FieldOfView = Fov.Value end
+			elseif not isScoped() then
+				camera.FieldOfView = Fov.Original or camera.FieldOfView
+				Fov.Original = nil
+			end
 		end
 		Persist.queue()
 	end)
-	fovSlider = makeSlider(visualPage, "Значение FOV", 60, 130, 90, "", function(v)
+	Fov.Slider = makeSlider(visualPage, "Значение FOV", 60, 130, 90, "", function(v)
 		Fov.Value = v
+		local camera = workspace.CurrentCamera
+		if Fov.Enabled and camera and not isScoped() then
+			camera.FieldOfView = v
+		end
 		Persist.queue()
 	end)
-	makeLabel(visualPage, "При взгляде в оптику FOV отдаётся игре — зум AWP и снайперок работает как обычно.")
 end
 
 ---------------------------------------------------------------------------
--- Стены
+-- Стены (радиус + пакетная обработка)
 ---------------------------------------------------------------------------
+local WALL_RADIUS = 230
+local WALL_CHUNK = 45
+
 local Walls = {
 	Enabled = false,
 	Amount = 0.55,
@@ -952,55 +952,55 @@ local Walls = {
 	Rebinding = false,
 	Busy = false,
 	Parts = {},
+	Queue = {},
+	Overlap = OverlapParams.new(),
 	Watcher = nil,
 	Token = 0,
 	Toggle = nil,
-	BindLabel = nil,
 	Slider = nil,
 }
 
-local function wallTarget(t) return math.min(1, t + (1 - t) * Walls.Amount) end
+Walls.Overlap.FilterType = Enum.RaycastFilterType.Exclude
+Walls.Overlap.MaxParts = 4000
 
-local function wallEligible(part)
-	if not part:IsA("BasePart") then return false end
-	if part:IsA("Terrain") then return false end
-	if Walls.Parts[part] then return false end
-	local character = LocalPlayer.Character
-	if character and part:IsDescendantOf(character) then return false end
+local function wallIgnore()
+	local ignore = {}
 	local camera = workspace.CurrentCamera
-	if camera and part:IsDescendantOf(camera) then return false end
-	local chars = getCharacters()
-	if chars and part:IsDescendantOf(chars) then return false end
-	if part.Transparency >= 0.995 then return false end
-	return true
+	if camera then ignore[1] = camera end
+	local character = LocalPlayer.Character
+	if character then ignore[#ignore + 1] = character end
+	local chars = workspace:FindFirstChild("Characters")
+	if chars then ignore[#ignore + 1] = chars end
+	Walls.Overlap.FilterDescendantsInstances = ignore
 end
 
 local function wallTrack(part)
 	local orig = part.Transparency
-	local applied = wallTarget(orig)
+	if orig > 0.97 then return end
+	local applied = math.min(1, orig + (1 - orig) * Walls.Amount)
 	Walls.Parts[part] = { orig = orig, applied = applied }
 	part.Transparency = applied
 end
 
-local function wallApply()
-	for _, part in ipairs(workspace:GetDescendants()) do
-		if wallEligible(part) then
-			pcall(wallTrack, part)
-		end
+local function wallRestorePart(part)
+	local data = Walls.Parts[part]
+	if not data then return end
+	Walls.Parts[part] = nil
+	if part and part.Parent then
+		pcall(function()
+			if math.abs(part.Transparency - data.applied) < 0.02 then
+				part.Transparency = data.orig
+			end
+		end)
 	end
 end
 
 local function wallRestore()
-	for part, data in next, Walls.Parts do
-		if part and part.Parent then
-			pcall(function()
-				if math.abs(part.Transparency - data.applied) < 0.01 then
-					part.Transparency = data.orig
-				end
-			end)
-		end
+	for part in next, Walls.Parts do
+		wallRestorePart(part)
 	end
 	table.clear(Walls.Parts)
+	table.clear(Walls.Queue)
 	if Walls.Watcher then
 		pcall(function() Walls.Watcher:Disconnect() end)
 		Walls.Watcher = nil
@@ -1008,19 +1008,24 @@ local function wallRestore()
 	Walls.Token = Walls.Token + 1
 end
 
-local function wallRefresh()
-	if not Walls.Enabled then return end
-	for part, data in next, Walls.Parts do
-		if part and part.Parent then
-			data.applied = wallTarget(data.orig)
-			pcall(function() part.Transparency = data.applied end)
+local function wallQueueNearby()
+	local root = rootOf(LocalPlayer.Character)
+	if not root then return end
+	wallIgnore()
+	local origin = root.Position
+	for _, part in ipairs(workspace:GetPartBoundsInRadius(origin, WALL_RADIUS, Walls.Overlap)) do
+		if not Walls.Parts[part] and not part:IsA("Terrain") and part.Size.Magnitude > 1.5 then
+			if (part.Position - origin).Magnitude <= WALL_RADIUS then
+				Walls.Queue[#Walls.Queue + 1] = part
+			end
 		end
 	end
-end
-
-local function wallPaint()
-	if Walls.BindLabel then
-		Walls.BindLabel.Text = Walls.Rebinding and "Нажми клавишу..." or ("Бинд: " .. Walls.Key.Name)
+	-- отпускаем далёкие, чтобы не копить модификации
+	local far = WALL_RADIUS * 1.5
+	for part in next, Walls.Parts do
+		if not part.Parent or (part.Position - origin).Magnitude > far then
+			wallRestorePart(part)
+		end
 	end
 end
 
@@ -1033,21 +1038,18 @@ local function wallSet(state)
 		Walls.Busy = false
 	end
 	if state then
-		wallApply()
+		wallQueueNearby()
 		Walls.Watcher = workspace.DescendantAdded:Connect(function(desc)
-			if not Walls.Enabled then return end
-			task.defer(function()
-				if Walls.Enabled and desc.Parent and wallEligible(desc) then
-					pcall(wallTrack, desc)
-				end
-			end)
+			if Walls.Enabled and desc:IsA("BasePart") then
+				Walls.Queue[#Walls.Queue + 1] = desc
+			end
 		end)
 		Walls.Token = Walls.Token + 1
 		local token = Walls.Token
 		task.spawn(function()
 			while Walls.Enabled and Walls.Token == token do
-				task.wait(3)
-				if Walls.Enabled and Walls.Token == token then wallApply() end
+				task.wait(0.45)
+				if Walls.Enabled and Walls.Token == token then wallQueueNearby() end
 			end
 		end)
 	else
@@ -1063,65 +1065,102 @@ do
 	end)
 	Walls.Slider = makeSlider(visualPage, "Прозрачность стен", 5, 95, 55, "%", function(v)
 		Walls.Amount = v / 100
-		wallRefresh()
+		for part, data in next, Walls.Parts do
+			if part and part.Parent then
+				data.applied = math.min(1, data.orig + (1 - data.orig) * Walls.Amount)
+				pcall(function() part.Transparency = data.applied end)
+			end
+		end
 		Persist.queue()
 	end)
 	local bindRow = makeButton(visualPage, "Сменить бинд", function()
 		Walls.Rebinding = true
-		wallPaint()
+		paintBinds()
 	end)
-	Walls.BindLabel = bindRow:FindFirstChildOfClass("TextLabel")
-	wallPaint()
-	makeLabel(visualPage, "Клавиша переключает прозрачность стен на лету. 95% — почти полный волхак.")
+	binds.Walls = bindRow:FindFirstChildOfClass("TextLabel")
+	paintBinds()
 end
 
 ---------------------------------------------------------------------------
 -- Смоки
 ---------------------------------------------------------------------------
-local Smoke = {
-	Enabled = false,
-	Strength = 0.9,
-	Parts = {},
-	Emitters = {},
-	Watcher = nil,
-	Toggle = nil,
-	Slider = nil,
-}
+local SMOKE_WORDS = { "smoke", "smokegrenade", "smokecloud", "dym", "дым" }
+local Smoke = { Enabled = false, Strength = 0.9, Parts = {}, Emitters = {}, Watcher = nil, Toggle = nil, Slider = nil }
 
-local function smokeHidePart(part)
-	if not part or Smoke.Parts[part] then return end
-	Smoke.Parts[part] = part.Transparency
-	part.Transparency = Smoke.Strength
-	part.CastShadow = false
+local function smokeName(inst)
+	local n = inst.Name:lower()
+	for _, w in ipairs(SMOKE_WORDS) do
+		if n:find(w, 1, true) then return true end
+	end
+	return false
 end
 
-local function smokeHideEmitter(emitter)
-	if not emitter or Smoke.Emitters[emitter] then return end
-	Smoke.Emitters[emitter] = { rate = emitter.Rate, enabled = emitter.Enabled }
-	emitter.Rate = 0
-	emitter.Enabled = false
+local function smokeMatch(inst)
+	if smokeName(inst) then return true end
+	local parent = inst.Parent
+	for _ = 1, 3 do
+		if not parent or parent == workspace then break end
+		if smokeName(parent) then return true end
+		parent = parent.Parent
+	end
+	return false
+end
+
+local function smokeFade()
+	local minT = 0.35 + 0.6 * Smoke.Strength
+	return NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.15, minT),
+		NumberSequenceKeypoint.new(0.85, math.min(0.98, minT + 0.08)),
+		NumberSequenceKeypoint.new(1, 1),
+	})
 end
 
 local function smokeHandle(inst)
-	if not Smoke.Enabled then return end
-	local name = inst.Name:lower()
-	if inst:IsA("ParticleEmitter") or inst:IsA("Smoke") or inst:IsA("Fire") then
-		if name:find("smoke", 1, true) then
-			smokeHideEmitter(inst)
-			local parent = inst.Parent
-			if parent and parent:IsA("BasePart") then smokeHidePart(parent) end
+	if not Smoke.Enabled or not smokeMatch(inst) then return end
+	if inst:IsA("ParticleEmitter") then
+		if not Smoke.Emitters[inst] then
+			Smoke.Emitters[inst] = {
+				rate = inst.Rate,
+				enabled = inst.Enabled,
+				transparency = inst.Transparency,
+			}
+			inst.Rate = 0
+			inst.Enabled = false
+			inst.Transparency = smokeFade()
 		end
-		return
-	end
-	if inst:IsA("BasePart") and name:find("smoke", 1, true) then
-		smokeHidePart(inst)
-	end
-end
-
-local function smokeScan(root)
-	for _, inst in ipairs(root:GetDescendants()) do
-		local name = inst.Name:lower()
-		if name:find("smoke", 1, true) then smokeHandle(inst) end
+		local parent = inst.Parent
+		if parent and parent:IsA("BasePart") and not Smoke.Parts[parent] then
+			Smoke.Parts[parent] = parent.Transparency
+			parent.Transparency = Smoke.Strength
+			parent.CanCollide = parent.CanCollide
+		end
+	elseif inst:IsA("Beam") then
+		if not Smoke.Emitters[inst] then
+			Smoke.Emitters[inst] = { transparency = inst.Transparency, enabled = inst.Enabled }
+			inst.Enabled = false
+			inst.Transparency = smokeFade()
+		end
+	elseif inst:IsA("Smoke") or inst:IsA("Fire") then
+		if not Smoke.Emitters[inst] then
+			Smoke.Emitters[inst] = { opacity = inst.Opacity }
+			inst.Opacity = 0.05
+			inst.Enabled = false
+		end
+	elseif inst:IsA("BasePart") then
+		if not Smoke.Parts[inst] then
+			Smoke.Parts[inst] = inst.Transparency
+			inst.Transparency = Smoke.Strength
+		end
+		for _, child in ipairs(inst:GetChildren()) do
+			if child:IsA("ParticleEmitter") or child:IsA("Beam") then smokeHandle(child) end
+		end
+	elseif inst:IsA("Model") then
+		for _, child in ipairs(inst:GetDescendants()) do
+			if child:IsA("BasePart") or child:IsA("ParticleEmitter") or child:IsA("Beam") then
+				smokeHandle(child)
+			end
+		end
 	end
 end
 
@@ -1130,18 +1169,25 @@ local function smokeSet(state)
 	Smoke.Enabled = state
 	if Smoke.Toggle and Smoke.Toggle:Get() ~= state then Smoke.Toggle:Set(state) end
 	if state then
-		smokeScan(workspace)
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			if smokeName(inst) then smokeHandle(inst) end
+		end
 		Smoke.Watcher = workspace.DescendantAdded:Connect(function(desc)
-			task.defer(function()
-				if Smoke.Enabled then smokeHandle(desc) end
-			end)
+			task.defer(function() smokeHandle(desc) end)
 		end)
 		task.spawn(function()
 			while Smoke.Enabled do
-				task.wait(0.5)
+				task.wait(0.25)
 				if Smoke.Enabled then
 					for part in next, Smoke.Parts do
 						if part and part.Parent then part.Transparency = Smoke.Strength end
+					end
+					for emitter in next, Smoke.Emitters do
+						if emitter and emitter.Parent and emitter:IsA("ParticleEmitter") then
+							emitter.Enabled = false
+							emitter.Rate = 0
+							emitter.Transparency = smokeFade()
+						end
 					end
 				end
 			end
@@ -1153,8 +1199,13 @@ local function smokeSet(state)
 		for emitter, data in next, Smoke.Emitters do
 			if emitter and emitter.Parent then
 				pcall(function()
-					emitter.Rate = data.rate
-					emitter.Enabled = data.enabled
+					if emitter:IsA("ParticleEmitter") then
+						emitter.Rate = data.rate
+						emitter.Enabled = data.enabled
+					end
+					if data.transparency then emitter.Transparency = data.transparency end
+					if data.opacity then emitter.Opacity = data.opacity end
+					if data.enabled ~= nil then emitter.Enabled = data.enabled end
 				end)
 			end
 		end
@@ -1178,24 +1229,43 @@ do
 		for part in next, Smoke.Parts do
 			if part and part.Parent then pcall(function() part.Transparency = Smoke.Strength end) end
 		end
+		for emitter in next, Smoke.Emitters do
+			if emitter and emitter.Parent and emitter:IsA("ParticleEmitter") then
+				pcall(function() emitter.Transparency = smokeFade() end)
+			end
+		end
 		Persist.queue()
 	end)
-	makeLabel(visualPage, "Гасит дымовую завесу: части дыма скрываются, эмиттеры глушатся. Через смок видно, но он всё ещё даёт укрытие от прострела.")
 end
 
 ---------------------------------------------------------------------------
 -- Флешки
 ---------------------------------------------------------------------------
+local FLASH_WORDS = { "flash", "blind", "white", "svet", "vspyshka" }
 local Flash = { Enabled = false, Store = {}, Watcher = nil, Toggle = nil }
 
-local function flashItem(inst)
-	if not Flash.Enabled then return end
-	if not inst:IsA("GuiObject") then return end
-	if not inst.Name:lower():find("flash", 1, true) then return end
-	if Flash.Store[inst] then return end
-	local data = { bg = nil, img = nil, vis = nil }
+local function flashMatch(inst)
+	local n = inst.Name:lower()
+	for _, w in ipairs(FLASH_WORDS) do
+		if n:find(w, 1, true) then return true end
+	end
+	if inst:IsA("Frame") then
+		local size = inst.Size
+		local color = inst.BackgroundColor3
+		local bright = (color.R + color.G + color.B) / 3
+		if size.X.Scale >= 0.85 and size.Y.Scale >= 0.85 and bright > 0.85 then
+			return true
+		end
+	end
+	return false
+end
+
+local function flashTake(inst)
+	if not Flash.Enabled or Flash.Store[inst] then return end
+	if not inst:IsA("GuiObject") or not flashMatch(inst) then return end
+	local data = { bg = nil, img = nil }
 	pcall(function()
-		if inst:IsA("Frame") or inst:IsA("TextButton") or inst:IsA("ImageLabel") or inst:IsA("ScrollingFrame") then
+		if inst:IsA("Frame") or inst:IsA("TextButton") or inst:IsA("ScrollingFrame") then
 			data.bg = inst.BackgroundTransparency
 			inst.BackgroundTransparency = 1
 		end
@@ -1212,16 +1282,17 @@ local function flashSet(state)
 	Flash.Enabled = state
 	if Flash.Toggle and Flash.Toggle:Get() ~= state then Flash.Toggle:Set(state) end
 	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+
 	if state then
 		if playerGui then
-			for _, inst in ipairs(playerGui:GetDescendants()) do flashItem(inst) end
+			for _, inst in ipairs(playerGui:GetDescendants()) do flashTake(inst) end
 			Flash.Watcher = playerGui.DescendantAdded:Connect(function(desc)
-				task.defer(function() flashItem(desc) end)
+				task.defer(function() flashTake(desc) end)
 			end)
 		end
 		task.spawn(function()
 			while Flash.Enabled do
-				task.wait(0.2)
+				task.wait(0.1)
 				if Flash.Enabled then
 					for inst, data in next, Flash.Store do
 						if inst and inst.Parent then
@@ -1255,7 +1326,6 @@ do
 	Flash.Toggle = makeToggle(visualPage, "Не слепнуть от флешек", false, function(v)
 		flashSet(v)
 	end)
-	makeLabel(visualPage, "Полностью убирает белый экран от флешбанга — вспышку слышно, но картинку не заливает.")
 end
 
 ---------------------------------------------------------------------------
@@ -1263,69 +1333,68 @@ end
 ---------------------------------------------------------------------------
 local Fps = { Enabled = false, Store = nil, Toggle = nil }
 
-local function fpsApply()
-	if Fps.Store then return end
-	local store = {
-		effects = {},
-		atmosphere = {},
-		shadows = Lighting.GlobalShadows,
-		softness = Lighting.ShadowSoftness,
-		decoration = workspace.Terrain.Decoration,
-		quality = nil,
-	}
-	for _, obj in ipairs(Lighting:GetChildren()) do
-		if obj:IsA("Atmosphere") then
-			store.atmosphere[obj] = { Density = obj.Density, Haze = obj.Haze }
-			pcall(function()
-				obj.Density = 0
-				obj.Haze = 0
-			end)
-		elseif obj:IsA("PostEffect") then
-			store.effects[obj] = obj.Enabled
-			pcall(function() obj.Enabled = false end)
-		end
-	end
-	pcall(function() Lighting.GlobalShadows = false end)
-	pcall(function() Lighting.ShadowSoftness = 0 end)
-	pcall(function() workspace.Terrain.Decoration = false end)
-	pcall(function()
-		local ugs = UserSettings():GetService("UserGameSettings")
-		store.quality = ugs.SavedQualityLevel
-		ugs.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
-	end)
-	Fps.Store = store
-end
-
-local function fpsRestore()
-	local store = Fps.Store
-	if not store then return end
-	Fps.Store = nil
-	for obj, enabled in next, store.effects do
-		if obj and obj.Parent then pcall(function() obj.Enabled = enabled end) end
-	end
-	for obj, data in next, store.atmosphere do
-		if obj and obj.Parent then
-			pcall(function()
-				obj.Density = data.Density
-				obj.Haze = data.Haze
-			end)
-		end
-	end
-	pcall(function() Lighting.GlobalShadows = store.shadows end)
-	pcall(function() Lighting.ShadowSoftness = store.softness end)
-	pcall(function() workspace.Terrain.Decoration = store.decoration end)
-	if store.quality then
-		pcall(function()
-			UserSettings():GetService("UserGameSettings").SavedQualityLevel = store.quality
-		end)
-	end
-end
-
 local function fpsSet(state)
 	state = state and true or false
 	Fps.Enabled = state
 	if Fps.Toggle and Fps.Toggle:Get() ~= state then Fps.Toggle:Set(state) end
-	if state then fpsApply() else fpsRestore() end
+
+	if state then
+		if not Fps.Store then
+			local store = {
+				effects = {},
+				atmosphere = {},
+				shadows = Lighting.GlobalShadows,
+				softness = Lighting.ShadowSoftness,
+				decoration = workspace.Terrain.Decoration,
+				quality = nil,
+			}
+			for _, obj in ipairs(Lighting:GetChildren()) do
+				if obj:IsA("Atmosphere") then
+					store.atmosphere[obj] = { Density = obj.Density, Haze = obj.Haze }
+					pcall(function()
+						obj.Density = 0
+						obj.Haze = 0
+					end)
+				elseif obj:IsA("PostEffect") then
+					store.effects[obj] = obj.Enabled
+					pcall(function() obj.Enabled = false end)
+				end
+			end
+			pcall(function() Lighting.GlobalShadows = false end)
+			pcall(function() Lighting.ShadowSoftness = 0 end)
+			pcall(function() workspace.Terrain.Decoration = false end)
+			pcall(function()
+				local ugs = UserSettings():GetService("UserGameSettings")
+				store.quality = ugs.SavedQualityLevel
+				ugs.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+			end)
+			Fps.Store = store
+		end
+	else
+		local store = Fps.Store
+		if store then
+			Fps.Store = nil
+			for obj, enabled in next, store.effects do
+				if obj and obj.Parent then pcall(function() obj.Enabled = enabled end) end
+			end
+			for obj, data in next, store.atmosphere do
+				if obj and obj.Parent then
+					pcall(function()
+						obj.Density = data.Density
+						obj.Haze = data.Haze
+					end)
+				end
+			end
+			pcall(function() Lighting.GlobalShadows = store.shadows end)
+			pcall(function() Lighting.ShadowSoftness = store.softness end)
+			pcall(function() workspace.Terrain.Decoration = store.decoration end)
+			if store.quality then
+				pcall(function()
+					UserSettings():GetService("UserGameSettings").SavedQualityLevel = store.quality
+				end)
+			end
+		end
+	end
 	Persist.queue()
 end
 
@@ -1334,7 +1403,6 @@ do
 	Fps.Toggle = makeToggle(visualPage, "FPS Boost", false, function(v)
 		fpsSet(v)
 	end)
-	makeLabel(visualPage, "Гасит постобработку, тени и качество рендера.")
 end
 
 ---------------------------------------------------------------------------
@@ -1365,13 +1433,11 @@ end
 
 local function bhopAllowed(character)
 	if not Bhop.Enabled then return false end
-	if GuiService.MenuIsOpen then return false end
-	if UserInputService:GetFocusedTextBox() then return false end
+	if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then return false end
 	if LocalPlayer:GetAttribute("IsPlayerChatting") == true then return false end
 	if Bhop.PauseWithMenu and gui.Toggled then return false end
 	if not character or character.IsDestroyed then return false end
-	if character.Character ~= LocalPlayer.Character then return false end
-	return true
+	return character.Character == LocalPlayer.Character
 end
 
 local function installBhop()
@@ -1396,7 +1462,7 @@ local function installBhop()
 				end
 				local state = context and context.State
 				if not state then return input end
-				local now = context.ScheduledServerTime or os.clock()
+				local now = context.ScheduledServerTime or clock()
 				if state.OnGround then
 					BhopState.GroundSince = BhopState.GroundSince or now
 				else
@@ -1439,8 +1505,7 @@ local function bhopFallback()
 	if not Bhop.Enabled or Bhop.Hooked then return end
 	if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then return end
 	if Bhop.PauseWithMenu and gui.Toggled then return end
-	local character = LocalPlayer.Character
-	local humanoid = humanoidOf(character)
+	local humanoid = humanoidOf(LocalPlayer.Character)
 	if not humanoid or humanoid.Health <= 0 then return end
 	if humanoid.FloorMaterial == Enum.Material.Air then return end
 	if Bhop.MovingOnly and humanoid.MoveDirection.Magnitude < 0.05 then return end
@@ -1481,41 +1546,15 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Разгон в воздухе (Quake-формула)
+-- Разгон в воздухе
 ---------------------------------------------------------------------------
-local Air = {
-	Enabled = false,
-	Power = 1.4,
-	Accel = 45,
-	Constraint = nil,
-	Attachment = nil,
-	Root = nil,
-	Dir = Vector3.zero,
-}
+local Air = { Enabled = false, Power = 1.4, Accel = 45, Constraint = nil, Attachment = nil, Root = nil, Dir = Vector3.zero }
 
 local function airClear()
 	if Air.Constraint then pcall(function() Air.Constraint:Destroy() end) end
 	if Air.Attachment then pcall(function() Air.Attachment:Destroy() end) end
 	Air.Constraint, Air.Attachment, Air.Root = nil, nil, nil
 	Air.Dir = Vector3.zero
-end
-
-local function airBuild(root)
-	airClear()
-	local attachment = Instance.new("Attachment")
-	attachment.Name = "KittenAirAttach"
-	attachment.Parent = root
-	local velocity = Instance.new("LinearVelocity")
-	velocity.Name = "KittenAirVelocity"
-	velocity.Attachment0 = attachment
-	velocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
-	velocity.PrimaryTangentAxis = Vector3.new(1, 0, 0)
-	velocity.SecondaryTangentAxis = Vector3.new(0, 0, 1)
-	velocity.ForceLimitsEnabled = false
-	velocity.MaxForce = 1e6
-	velocity.PlaneVelocity = Vector2.zero
-	velocity.Parent = root
-	Air.Attachment, Air.Constraint, Air.Root = attachment, velocity, root
 end
 
 local function airStep(dt)
@@ -1542,7 +1581,21 @@ local function airStep(dt)
 	end
 
 	if Air.Root ~= root or not (Air.Constraint and Air.Constraint.Parent) then
-		airBuild(root)
+		airClear()
+		local attachment = Instance.new("Attachment")
+		attachment.Name = "KittenAirAttach"
+		attachment.Parent = root
+		local velocity = Instance.new("LinearVelocity")
+		velocity.Name = "KittenAirVelocity"
+		velocity.Attachment0 = attachment
+		velocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+		velocity.PrimaryTangentAxis = Vector3.new(1, 0, 0)
+		velocity.SecondaryTangentAxis = Vector3.new(0, 0, 1)
+		velocity.ForceLimitsEnabled = false
+		velocity.MaxForce = 1e6
+		velocity.PlaneVelocity = Vector2.zero
+		velocity.Parent = root
+		Air.Attachment, Air.Constraint, Air.Root = attachment, velocity, root
 	end
 	Air.Constraint.Enabled = true
 
@@ -1561,8 +1614,6 @@ local function airStep(dt)
 		wish = Air.Dir
 	end
 
-	-- Добавляем скорость только пока проекция на желаемое направление ниже лимита.
-	-- Именно это даёт набор на стрейфах и не режет уже набранную скорость.
 	if wish.Magnitude > 0.1 then
 		local addable = limit - horizontal:Dot(wish)
 		if addable > 0 then
@@ -1589,64 +1640,48 @@ do
 		Air.Accel = v
 		Persist.queue()
 	end)
-	makeLabel(movePage, "Работает вместе с бхопом. Держи A/D и веди мышью в сторону стрейфа — скорость растёт до предела. Прямой полёт по W скорость не набирает, только держит.")
 end
 
 ---------------------------------------------------------------------------
--- Высокий прыжок
+-- Высокий прыжок (силовой импульс)
 ---------------------------------------------------------------------------
+local JUMP_BASE = 55
+local JUMP_HOLD = 0.26
+
 local Jump = {
 	Enabled = false,
-	Power = 1.8,
+	Power = 1.9,
 	Key = Enum.KeyCode.B,
 	Rebinding = false,
 	Toggle = nil,
-	BindLabel = nil,
-	Conns = {},
+	Constraint = nil,
+	Attachment = nil,
+	Root = nil,
 	BoostUntil = 0,
 	LastAir = false,
-	BasePower = 50,
-	BaseHeight = 7.2,
 	Hits = 0,
 	Character = nil,
 }
 
-local JUMP_BOOST_TIME = 0.3
-
-local function jumpPaint()
-	if Jump.BindLabel then
-		Jump.BindLabel.Text = Jump.Rebinding and "Нажми клавишу..." or ("Бинд: " .. Jump.Key.Name)
-	end
-end
-
-local function jumpCapture(character)
-	local humanoid = humanoidOf(character)
-	if not humanoid then return end
-	if humanoid.JumpPower and humanoid.JumpPower > 0 then Jump.BasePower = humanoid.JumpPower end
-	if humanoid.JumpHeight and humanoid.JumpHeight > 0 then Jump.BaseHeight = humanoid.JumpHeight end
-end
-
-local function jumpDetach()
-	for _, c in ipairs(Jump.Conns) do pcall(function() c:Disconnect() end) end
-	table.clear(Jump.Conns)
-	Jump.BoostUntil = 0
-	Jump.LastAir = false
+local function jumpClear()
+	if Jump.Constraint then pcall(function() Jump.Constraint:Destroy() end) end
+	if Jump.Attachment then pcall(function() Jump.Attachment:Destroy() end) end
+	Jump.Constraint, Jump.Attachment, Jump.Root = nil, nil, nil
 end
 
 local function jumpAttach(character)
-	jumpDetach()
+	jumpClear()
+	Jump.BoostUntil = 0
+	Jump.LastAir = false
 	Jump.Character = character
-	jumpCapture(character)
 	local humanoid = humanoidOf(character)
 	if not humanoid then return end
-	table.insert(Jump.Conns, humanoid:GetPropertyChangedSignal("Jump"):Connect(function()
-		if humanoid.Jump then Jump.BoostUntil = os.clock() + JUMP_BOOST_TIME end
-	end))
-	table.insert(Jump.Conns, humanoid.StateChanged:Connect(function(_, new)
-		if new == Enum.HumanoidStateType.Jumping then
-			Jump.BoostUntil = os.clock() + JUMP_BOOST_TIME
-		end
-	end))
+	bind(humanoid:GetPropertyChangedSignal("Jump"), function()
+		if humanoid.Jump then Jump.BoostUntil = clock() + JUMP_HOLD end
+	end)
+	bind(humanoid.StateChanged, function(_, new)
+		if new == Enum.HumanoidStateType.Jumping then Jump.BoostUntil = clock() + JUMP_HOLD end
+	end)
 end
 
 local function jumpSet(state)
@@ -1657,6 +1692,7 @@ local function jumpSet(state)
 		Jump.Hits = 0
 		jumpAttach(LocalPlayer.Character)
 	else
+		jumpClear()
 		Jump.BoostUntil = 0
 	end
 	Persist.queue()
@@ -1669,39 +1705,40 @@ local function jumpStep()
 	local root = rootOf(character)
 	if not root then return end
 
-	if not Jump.Enabled then
-		Jump.LastAir = not isGrounded(character, root, humanoid)
-		return
-	end
-
-	if character ~= Jump.Character then jumpAttach(character) end
-
-	if humanoid then
-		pcall(function()
-			if humanoid.UseJumpPower then
-				humanoid.JumpPower = Jump.BasePower * Jump.Power
-			else
-				humanoid.JumpHeight = Jump.BaseHeight * Jump.Power
-			end
-		end)
-	end
-
 	local air = not isGrounded(character, root, humanoid)
 	local velocity = root.AssemblyLinearVelocity
-	if air and not Jump.LastAir and velocity.Y > -8 then
-		Jump.BoostUntil = os.clock() + JUMP_BOOST_TIME
+	if air and not Jump.LastAir and velocity.Y > -10 then
+		Jump.BoostUntil = clock() + JUMP_HOLD
 	end
 	Jump.LastAir = air
 
-	if air and os.clock() <= Jump.BoostUntil then
-		local target = Jump.BasePower * Jump.Power
-		if velocity.Y < target then
-			root.AssemblyLinearVelocity = Vector3.new(velocity.X, target, velocity.Z)
-			if Jump.Hits == 0 then
-				Jump.Hits = 1
-				notify("High Jump", "Импульс применён")
-			end
+	if not Jump.Enabled then
+		if Jump.Constraint then jumpClear() end
+		return
+	end
+	if character ~= Jump.Character then jumpAttach(character) end
+
+	if clock() <= Jump.BoostUntil and air then
+		if not (Jump.Constraint and Jump.Constraint.Parent) or Jump.Root ~= root then
+			jumpClear()
+			local attachment = Instance.new("Attachment")
+			attachment.Parent = root
+			local constraint = Instance.new("LinearVelocity")
+			constraint.Attachment0 = attachment
+			constraint.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+			constraint.ForceLimitsEnabled = false
+			constraint.MaxForce = 1e6
+			constraint.Parent = root
+			Jump.Attachment, Jump.Constraint, Jump.Root = attachment, constraint, root
 		end
+		local target = JUMP_BASE * Jump.Power
+		Jump.Constraint.VectorVelocity = Vector3.new(velocity.X, math.max(velocity.Y, target), velocity.Z)
+		if Jump.Hits == 0 then
+			Jump.Hits = 1
+			notify("High Jump", "Импульс применён")
+		end
+	elseif Jump.Constraint then
+		jumpClear()
 	end
 end
 
@@ -1710,17 +1747,16 @@ do
 	Jump.Toggle = makeToggle(movePage, "Включить высокий прыжок", false, function(v)
 		jumpSet(v)
 	end)
-	makeSlider(movePage, "Сила прыжка", 120, 400, 180, "%", function(v)
+	makeSlider(movePage, "Сила прыжка", 120, 400, 190, "%", function(v)
 		Jump.Power = v / 100
 		Persist.queue()
 	end)
 	local jumpBind = makeButton(movePage, "Сменить бинд", function()
 		Jump.Rebinding = true
-		jumpPaint()
+		paintBinds()
 	end)
-	Jump.BindLabel = jumpBind:FindFirstChildOfClass("TextLabel")
-	jumpPaint()
-	makeLabel(movePage, "Импульс дожимается 0.3 с и перебивает скорость движка.")
+	binds.Jump = jumpBind:FindFirstChildOfClass("TextLabel")
+	paintBinds()
 end
 
 if LocalPlayer.Character then
@@ -1729,6 +1765,7 @@ end
 bind(LocalPlayer.CharacterAdded, function(character)
 	task.defer(jumpAttach, character)
 	airClear()
+	jumpClear()
 end)
 
 ---------------------------------------------------------------------------
@@ -1740,16 +1777,14 @@ local Aim = {
 	Holding = true,
 	Key = Enum.KeyCode.E,
 	Rebinding = false,
-	Fov = 140,
-	Smooth = 28,
+	Fov = 90,
+	Smooth = 16,
 	Bone = "Head",
 	Predict = 0.08,
 	Visible = true,
 	TeamCheck = true,
-	AutoFire = false,
-	FireDelay = 90,
-	NextShot = 0,
 	LastScan = 0,
+	MouseAt = 0,
 	Target = nil,
 	Part = nil,
 	Point = nil,
@@ -1757,25 +1792,13 @@ local Aim = {
 	CircleStroke = nil,
 	Dot = nil,
 	CircleSize = 0,
-	BindLabel = nil,
 	Toggle = nil,
 }
 
 local AIM_BONES = { "Head", "Neck", "UpperTorso", "Torso", "HumanoidRootPart" }
-local AIM_SCAN_GAP = 0.05
-
 local aimParams = RaycastParams.new()
 aimParams.FilterType = Enum.RaycastFilterType.Exclude
 aimParams.IgnoreWater = true
-
-local function aimRefreshIgnore()
-	local ignore = {}
-	local camera = workspace.CurrentCamera
-	if camera then ignore[1] = camera end
-	local character = LocalPlayer.Character
-	if character then ignore[#ignore + 1] = character end
-	aimParams.FilterDescendantsInstances = ignore
-end
 
 local function aimPartOf(character)
 	for _, name in ipairs(AIM_BONES) do
@@ -1792,39 +1815,36 @@ local function aimPartOf(character)
 	return nil
 end
 
-local function aimVisible(origin, point, character)
-	local delta = point - origin
-	if delta.Magnitude < 0.5 then return true end
-	local result = workspace:Raycast(origin, delta, aimParams)
-	if not result then return true end
-	return result.Instance:IsDescendantOf(character)
-end
-
-local function aimAccept(character)
-	if not isEnemy(character) then return false end
-	if Aim.TeamCheck and isAlly(character) then return false end
-	return true
-end
-
 local function aimScan(camera)
-	local chars = getCharacters()
+	local chars = workspace:FindFirstChild("Characters")
 	if not chars then return nil end
-	aimRefreshIgnore()
+	local ignore = {}
+	if camera then ignore[1] = camera end
+	local me = LocalPlayer.Character
+	if me then ignore[#ignore + 1] = me end
+	aimParams.FilterDescendantsInstances = ignore
+
 	local viewport = camera.ViewportSize
 	local center = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
 	local origin = camera.CFrame.Position
 	local best, bestPart, bestDist = nil, nil, Aim.Fov
+	local released = (clock() - Aim.MouseAt) < 0.14
+	local current = Aim.Target
 
 	for _, character in ipairs(chars:GetChildren()) do
-		if aimAccept(character) then
-			local part = aimPartOf(character)
-			if part and part.Transparency < 0.95 then
-				local screen = camera:WorldToViewportPoint(part.Position)
-				if screen.Z > 0 then
-					local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-					if dist <= bestDist then
-						if not Aim.Visible or aimVisible(origin, part.Position, character) then
-							best, bestPart, bestDist = character, part, dist
+		if character ~= me and (character ~= current or released) then
+			if character:GetAttribute("Dead") ~= true and not (Aim.TeamCheck and isAlly(character)) then
+				local part = aimPartOf(character)
+				if part and part.Transparency < 0.95 then
+					local screen = camera:WorldToViewportPoint(part.Position)
+					if screen.Z > 0 then
+						local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
+						if dist <= bestDist then
+							local delta = part.Position - origin
+							local result = workspace:Raycast(origin, delta, aimParams)
+							if not Aim.Visible or not result or result.Instance:IsDescendantOf(character) then
+								best, bestPart, bestDist = character, part, dist
+							end
 						end
 					end
 				end
@@ -1832,24 +1852,6 @@ local function aimScan(camera)
 		end
 	end
 	return best, bestPart
-end
-
-local function aimFire()
-	if not VirtualInputManager then return end
-	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-		VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-	end)
-end
-
-local function aimPaint()
-	if Aim.BindLabel then
-		Aim.BindLabel.Text = Aim.Rebinding and "Нажми клавишу..." or ("Бинд: " .. Aim.Key.Name)
-	end
-end
-
-local function aimReset()
-	Aim.Target, Aim.Part, Aim.Point = nil, nil, nil
 end
 
 RunService:BindToRenderStep("KittenAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
@@ -1862,34 +1864,29 @@ RunService:BindToRenderStep("KittenAim", Enum.RenderPriority.Camera.Value + 1, f
 			Aim.Circle.Size = UDim2.fromOffset(Aim.Fov * 2, Aim.Fov * 2)
 		end
 	end
-
 	if not Aim.Enabled then return end
+
 	local camera = workspace.CurrentCamera
 	if not camera then return end
 	if gui.Toggled or GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() then
-		aimReset()
+		Aim.Target, Aim.Part, Aim.Point = nil, nil, nil
 		return
 	end
 
-	local now = os.clock()
-	if now - Aim.LastScan >= AIM_SCAN_GAP then
+	local now = clock()
+	if now - Aim.LastScan >= 0.05 then
 		Aim.LastScan = now
 		local target, part = aimScan(camera)
-		if target then
-			Aim.Target, Aim.Part = target, part
-		elseif Aim.Part and not Aim.Part.Parent then
-			aimReset()
-		end
+		Aim.Target, Aim.Part = target, part
 	end
 
 	local part = Aim.Part
 	if not (part and part.Parent) then
 		if Aim.CircleStroke then Aim.CircleStroke.Color = C.Accent end
 		if Aim.Dot then Aim.Dot.BackgroundColor3 = C.Accent end
-		aimReset()
+		Aim.Target, Aim.Part, Aim.Point = nil, nil, nil
 		return
 	end
-
 	if Aim.CircleStroke then Aim.CircleStroke.Color = C.Lock end
 	if Aim.Dot then Aim.Dot.BackgroundColor3 = C.Lock end
 
@@ -1900,21 +1897,26 @@ RunService:BindToRenderStep("KittenAim", Enum.RenderPriority.Camera.Value + 1, f
 	end
 	Aim.Point = point
 
-	local active = (not Aim.Hold) or Aim.Holding
-	if not active then return end
+	if Aim.Hold and not Aim.Holding then return end
 
 	local origin = camera.CFrame.Position
+	local delta = point - origin
+	if delta.Magnitude < 1 then return end
+	local angle = math.deg(math.acos(clamp(camera.CFrame.LookVector:Dot(delta.Unit), -1, 1)))
+	if angle < 0.2 then return end
+
 	local desired = CFrame.lookAt(origin, point)
 	if Aim.Smooth <= 0 then
 		camera.CFrame = desired
 	else
-		local alpha = clamp((Aim.Smooth / 100) * dt * 30, 0.06, 1)
-		camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+		local alpha = clamp((1 - Aim.Smooth / 100) * dt * 60, 0.12, 1)
+		camera.CFrame = camera.CFrame.Lerp(desired, alpha)
 	end
+end)
 
-	if Aim.AutoFire and now >= Aim.NextShot then
-		Aim.NextShot = now + Aim.FireDelay / 1000
-		aimFire()
+bind(UserInputService.InputChanged, function(input)
+	if Aim.Enabled and input.UserInputType == Enum.UserInputType.MouseMovement then
+		Aim.MouseAt = clock()
 	end
 end)
 
@@ -1945,21 +1947,20 @@ do
 	Aim.Toggle = makeToggle(combatPage, "Включить Aimbot", false, function(v)
 		Aim.Enabled = v
 		Aim.LastScan = 0
-		Aim.NextShot = 0
-		aimReset()
+		Aim.Target, Aim.Part, Aim.Point = nil, nil, nil
 		if v then notify("Aimbot", "Наводка на голову включена") end
 		Persist.queue()
 	end)
-	makeDropdown(combatPage, "Кость", { "Head", "Neck", "UpperTorso", "Torso", "HumanoidRootPart" }, "Head", function(v)
+	makeDropdown(combatPage, "Кость", AIM_BONES, "Head", function(v)
 		Aim.Bone = v
-		aimReset()
+		Aim.Target, Aim.Part = nil, nil
 		Persist.queue()
 	end)
-	makeSlider(combatPage, "Радиус захвата", 20, 500, 140, "px", function(v)
+	makeSlider(combatPage, "Радиус захвата", 20, 300, 90, "px", function(v)
 		Aim.Fov = v
 		Persist.queue()
 	end)
-	makeSlider(combatPage, "Плавность", 0, 100, 28, "%", function(v)
+	makeSlider(combatPage, "Плавность", 0, 100, 16, "%", function(v)
 		Aim.Smooth = v
 		Persist.queue()
 	end)
@@ -1969,26 +1970,14 @@ do
 	end)
 	makeToggle(combatPage, "Только видимые цели", true, function(v)
 		Aim.Visible = v
-		aimReset()
+		Aim.Target, Aim.Part = nil, nil
 		Persist.queue()
 	end)
 	makeToggle(combatPage, "Игнорировать союзников", true, function(v)
 		Aim.TeamCheck = v
-		aimReset()
+		Aim.Target, Aim.Part = nil, nil
 		Persist.queue()
 	end)
-
-	section(combatPage, "Стрельба")
-	makeToggle(combatPage, "Авто-огонь при захвате", false, function(v)
-		Aim.AutoFire = v
-		Persist.queue()
-	end)
-	makeSlider(combatPage, "Пауза между выстрелами", 20, 500, 90, "ms", function(v)
-		Aim.FireDelay = v
-		Persist.queue()
-	end)
-
-	section(combatPage, "Активация")
 	makeToggle(combatPage, "Только по удержанию", false, function(v)
 		Aim.Hold = v
 		Aim.Holding = not v
@@ -1996,13 +1985,10 @@ do
 	end)
 	local aimBind = makeButton(combatPage, "Сменить клавишу", function()
 		Aim.Rebinding = true
-		aimPaint()
+		paintBinds()
 	end)
-	Aim.BindLabel = aimBind:FindFirstChildOfClass("TextLabel")
-	aimPaint()
-
-	section(combatPage, "Инфо")
-	makeLabel(combatPage, "Ищет ближайшую к прицелу голову в радиусе, проверяет видимость рейкастом и плавно сводит камеру. 0% плавности — мгновенный щелчок, 60%+ — почти легитная доводка. Круг и точка зеленеют на захвате.")
+	binds.Aim = aimBind:FindFirstChildOfClass("TextLabel")
+	paintBinds()
 end
 
 ---------------------------------------------------------------------------
@@ -2025,6 +2011,8 @@ local Skins = {
 	Modules = {},
 	Originals = {},
 }
+
+local Shine = { Enabled = true, Phase = 0 }
 
 do
 	local ex = "Unknown"
@@ -2118,6 +2106,20 @@ local function GetWeaponModel()
 	return nil
 end
 
+local function shineDecorate(part, appearance)
+	pcall(function()
+		appearance.Metalness = 1
+		appearance.Roughness = 0.06
+	end)
+	for _, child in ipairs(part:GetChildren()) do
+		if child:IsA("Sparkles") then return end
+	end
+	local sparkles = Instance.new("Sparkles")
+	sparkles.Color = Color3.fromRGB(255, 228, 242)
+	sparkles.SparkleSize = 0.7
+	sparkles.Parent = part
+end
+
 local function ApplySkin()
 	if not Skins.Root then return end
 	local weaponModel = GetWeaponModel()
@@ -2149,9 +2151,11 @@ local function ApplySkin()
 			local part = weaponModel:FindFirstChild(appearance.Name, true)
 			if part and (part:IsA("BasePart") or part:IsA("MeshPart")) then
 				for _, old in ipairs(part:GetChildren()) do
-					if old:IsA("SurfaceAppearance") then old:Destroy() end
+					if old:IsA("SurfaceAppearance") or old:IsA("Sparkles") then old:Destroy() end
 				end
-				appearance:Clone().Parent = part
+				local cloned = appearance:Clone()
+				cloned.Parent = part
+				if Shine.Enabled then shineDecorate(part, cloned) end
 			end
 		end
 	end
@@ -2178,7 +2182,7 @@ local function ApplyGloves()
 	if not (leftGlove and rightGlove) then return end
 	for _, glovePart in ipairs({ leftGlove, rightGlove }) do
 		for _, old in ipairs(glovePart:GetChildren()) do
-			if old:IsA("SurfaceAppearance") then old:Destroy() end
+			if old:IsA("SurfaceAppearance") or old:IsA("Sparkles") then old:Destroy() end
 		end
 	end
 	local model = Skins.GloveModel
@@ -2195,8 +2199,11 @@ local function ApplyGloves()
 	if not factoryNew then return end
 	for _, appearance in ipairs(factoryNew:GetChildren()) do
 		if appearance:IsA("SurfaceAppearance") then
-			appearance:Clone().Parent = leftGlove
-			appearance:Clone().Parent = rightGlove
+			for _, glovePart in ipairs({ leftGlove, rightGlove }) do
+				local cloned = appearance:Clone()
+				cloned.Parent = glovePart
+				if Shine.Enabled then shineDecorate(glovePart, cloned) end
+			end
 		end
 	end
 end
@@ -2207,7 +2214,10 @@ local function InitSkinHooks()
 		local db = ReplicatedStorage:FindFirstChild("Database")
 		local components = db and db:FindFirstChild("Components")
 		local libraries = components and components:FindFirstChild("Libraries")
-		local skinModule = libraries and libraries:FindFirstChild("Skins")
+		local skinModule = libraries and libraries:FindFirstChild("Skin")
+		if not skinModule then
+			skinModule = libraries and libraries:FindFirstChild("Skins")
+		end
 		local classes = ReplicatedStorage:FindFirstChild("Classes")
 		local weaponComponent = classes and classes:FindFirstChild("WeaponComponent")
 		local classFolder = weaponComponent and weaponComponent:FindFirstChild("Classes")
@@ -2278,7 +2288,7 @@ end
 -- Skins UI
 ---------------------------------------------------------------------------
 local skinHandles, knifeHandles, gloveHandles, skinRows = {}, {}, {}, {}
-local skinToggle, knifeToggle, gloveToggle, knifeModelDropdown, gloveModelDropdown
+local skinToggle, knifeToggle, gloveToggle, knifeModelDropdown, gloveModelDropdown, shineToggle
 
 skinPage.Visible = false
 local skinSubPages = makeSubTabs(Tabs.Skins.Group, { "Оружие", "Ножи", "Перчатки", "Конфиг" })
@@ -2290,15 +2300,20 @@ local configPage = skinSubPages["Конфиг"].Scroll
 do
 	section(weaponPage, "Скины оружия")
 
-	if not Skins.Root then
-		makeLabel(weaponPage, "ReplicatedStorage.Assets.Skins не найден — скинченджер не активен.")
-	else
+	if Skins.Root then
 		skinToggle = makeToggle(weaponPage, "Включить скины оружия", false, function(v)
 			Skins.Enabled = v
 			if v then
 				task.spawn(ApplySkin)
 				notify("Skins", "Скины оружия включены")
 			end
+			Persist.queue()
+		end)
+
+		shineToggle = makeToggle(weaponPage, "Блеск на свету", true, function(v)
+			Shine.Enabled = v
+			task.spawn(ApplySkin)
+			task.spawn(ApplyGloves)
 			Persist.queue()
 		end)
 
@@ -2359,8 +2374,6 @@ do
 				end)
 			end
 		end
-	else
-		makeLabel(knifePage, "Смена ножей недоступна на этом экзекьюторе.")
 	end
 
 	section(glovePage, "Перчатки")
@@ -2398,8 +2411,6 @@ do
 				Persist.queue()
 			end)
 		end
-	else
-		makeLabel(glovePage, "Папки перчаток не найдены.")
 	end
 end
 
@@ -2427,13 +2438,14 @@ local function collectConfig()
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 11,
+		version = 13,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
 			knifeModel = Skins.KnifeModel,
 			gloveEnabled = Skins.GloveEnabled,
 			gloveModel = Skins.GloveModel,
+			shine = Shine.Enabled,
 			selections = selections,
 			gloves = gloves,
 		},
@@ -2467,8 +2479,6 @@ local function collectConfig()
 			aimPredict = floor(Aim.Predict * 1000 + 0.5),
 			aimVisible = Aim.Visible,
 			aimTeamCheck = Aim.TeamCheck,
-			aimAutoFire = Aim.AutoFire,
-			aimFireDelay = Aim.FireDelay,
 		},
 	}
 end
@@ -2486,13 +2496,6 @@ local function saveConfig(silent)
 	return wrote
 end
 
-local function coerceSkin(value, list)
-	if type(value) == "table" then value = value[1] end
-	if type(value) ~= "string" or value == "" then return nil end
-	if list and not table.find(list, value) then return nil end
-	return value
-end
-
 local function keyFrom(name, fallback)
 	if type(name) ~= "string" then return fallback end
 	local ok, code = pcall(function() return Enum.KeyCode[name] end)
@@ -2507,7 +2510,9 @@ local function applyConfig(data)
 	for weapon, raw in pairs(s.selections or {}) do
 		local list = Skins.Lists[weapon]
 		if type(list) == "table" and #list > 0 then
-			local sel = coerceSkin(raw, list) or list[1]
+			local sel = raw
+			if type(sel) == "table" then sel = sel[1] end
+			if type(sel) ~= "string" or not table.find(list, sel) then sel = list[1] end
 			Skins.Selections[weapon] = sel
 			local handle = skinHandles[weapon] or knifeHandles[weapon]
 			if handle then pcall(function() handle:Set(sel) end) end
@@ -2516,7 +2521,9 @@ local function applyConfig(data)
 	for glove, raw in pairs(s.gloves or {}) do
 		local list = Skins.GloveSelections[glove]
 		if type(list) == "table" and #list > 0 then
-			local sel = coerceSkin(raw, list) or "Default"
+			local sel = raw
+			if type(sel) == "table" then sel = sel[1] end
+			if type(sel) ~= "string" or not table.find(list, sel) then sel = "Default" end
 			Skins.Gloves[glove] = sel
 			local handle = gloveHandles[glove]
 			if handle then pcall(function() handle:Set(sel) end) end
@@ -2531,6 +2538,7 @@ local function applyConfig(data)
 		Skins.GloveModel = s.gloveModel
 		pcall(function() gloveModelDropdown:Set(s.gloveModel) end)
 	end
+	Shine.Enabled = s.shine ~= false
 
 	if skinToggle then skinToggle:Set(s.enabled == true) end
 	if knifeToggle then knifeToggle:Set(s.knifeEnabled == true) end
@@ -2538,54 +2546,40 @@ local function applyConfig(data)
 
 	local st = data.settings or {}
 
-	if type(st.fovValue) == "number" and fovSlider then fovSlider:Set(st.fovValue) end
-	if fovToggle then fovToggle:Set(st.fovEnabled == true) end
-
+	if type(st.fovValue) == "number" and Fov.Slider then Fov.Slider:Set(st.fovValue) end
 	if type(st.bhopMode) == "string" and bhopModeDropdown then bhopModeDropdown:Set(st.bhopMode) end
-	if type(st.airPower) == "number" and Air.Power then Air.Power = clamp(st.airPower, 105, 260) / 100 end
+	if type(st.airPower) == "number" then Air.Power = clamp(st.airPower, 105, 260) / 100 end
 	if type(st.airAccel) == "number" then Air.Accel = clamp(st.airAccel, 5, 120) end
 	if type(st.wallsAmount) == "number" then
 		Walls.Amount = clamp(st.wallsAmount, 5, 95) / 100
 		if Walls.Slider then pcall(function() Walls.Slider:Set(floor(Walls.Amount * 100 + 0.5)) end) end
 	end
-	if type(st.wallsKey) == "string" then
-		Walls.Key = keyFrom(st.wallsKey, Walls.Key)
-		wallPaint()
-	end
+	if type(st.wallsKey) == "string" then Walls.Key = keyFrom(st.wallsKey, Walls.Key) end
 	if type(st.smokeStrength) == "number" then
 		Smoke.Strength = clamp(st.smokeStrength, 30, 99) / 100
 		if Smoke.Slider then pcall(function() Smoke.Slider:Set(floor(Smoke.Strength * 100 + 0.5)) end) end
 	end
-	if type(st.jumpPower) == "number" then
-		Jump.Power = clamp(st.jumpPower, 120, 400) / 100
-	end
-	if type(st.jumpKey) == "string" then
-		Jump.Key = keyFrom(st.jumpKey, Jump.Key)
-		jumpPaint()
-	end
+	if type(st.jumpPower) == "number" then Jump.Power = clamp(st.jumpPower, 120, 400) / 100 end
+	if type(st.jumpKey) == "string" then Jump.Key = keyFrom(st.jumpKey, Jump.Key) end
 
-	if type(st.aimFov) == "number" then Aim.Fov = clamp(st.aimFov, 20, 500) end
+	if type(st.aimFov) == "number" then Aim.Fov = clamp(st.aimFov, 20, 300) end
 	if type(st.aimSmooth) == "number" then Aim.Smooth = clamp(st.aimSmooth, 0, 100) end
 	if type(st.aimPredict) == "number" then Aim.Predict = clamp(st.aimPredict, 0, 300) / 1000 end
 	if type(st.aimBone) == "string" and table.find(AIM_BONES, st.aimBone) then Aim.Bone = st.aimBone end
-	if type(st.aimFireDelay) == "number" then Aim.FireDelay = clamp(st.aimFireDelay, 20, 500) end
-	if type(st.aimKey) == "string" then
-		Aim.Key = keyFrom(st.aimKey, Aim.Key)
-		aimPaint()
-	end
+	if type(st.aimKey) == "string" then Aim.Key = keyFrom(st.aimKey, Aim.Key) end
 	Aim.Visible = st.aimVisible ~= false
 	Aim.TeamCheck = st.aimTeamCheck ~= false
-	Aim.AutoFire = st.aimAutoFire == true
 	Aim.Hold = st.aimHold == true
 	Aim.Holding = not Aim.Hold
+	paintBinds()
 
-	-- тяжёлые переключатели в конце, чтобы модули уже знали свои параметры
 	if Walls.Toggle then Walls.Toggle:Set(st.wallsEnabled == true) end
 	if Smoke.Toggle then Smoke.Toggle:Set(st.smokeEnabled == true) end
 	if Flash.Toggle then Flash.Toggle:Set(st.flashEnabled == true) end
 	if Fps.Toggle then Fps.Toggle:Set(st.fpsEnabled == true) end
 	if Jump.Toggle then Jump.Toggle:Set(st.jumpEnabled == true) end
 	if bhopToggle then bhopToggle:Set(st.bhopEnabled == true) end
+	if Fov.Toggle then Fov.Toggle:Set(st.fovEnabled == true) end
 	if Aim.Toggle then Aim.Toggle:Set(st.aimEnabled == true) end
 
 	UpdateInventoryNames()
@@ -2661,14 +2655,9 @@ do
 			Persist.autosave = v
 			if v then Persist.queue() end
 		end)
-		makeLabel(configPage, "Файл: " .. CONFIG_FILE)
 	else
-		makeLabel(configPage, "Экзекьютор без файловых функций — сохранение недоступно.")
 		makeButton(configPage, "Reset All Skins", resetConfig)
 	end
-
-	section(configPage, "Инфо")
-	makeLabel(configPage, "Скины накатываются на вьюмодель каждые 0.5 с. Нож подменяется на уровне модуля Viewmodel.")
 end
 
 task.spawn(function()
@@ -2682,8 +2671,27 @@ task.spawn(function()
 	end
 end)
 
+task.spawn(function()
+	while true do
+		task.wait(0.09)
+		if Shine.Enabled and (Skins.Enabled or Skins.KnifeEnabled) then
+			Shine.Phase = Shine.Phase + 0.4
+			local wave = (math.sin(Shine.Phase) + 1) * 0.5
+			local model = GetWeaponModel()
+			if model then
+				for _, d in ipairs(model:GetDescendants()) do
+					if d:IsA("SurfaceAppearance") then
+						d.Roughness = 0.04 + wave * 0.22
+						d.Color = Color3.new(1, 1 - wave * 0.05, 1 - wave * 0.11)
+					end
+				end
+			end
+		end
+	end
+end)
+
 ---------------------------------------------------------------------------
--- Единый физический пайплайн + камера
+-- Пайплайн
 ---------------------------------------------------------------------------
 bind(RunService.Stepped, function(_, dt)
 	jumpStep()
@@ -2693,12 +2701,27 @@ end)
 bind(RunService.Heartbeat, function()
 	bhopFallback()
 
+	if Walls.Enabled and #Walls.Queue > 0 then
+		local processed = 0
+		while #Walls.Queue > 0 and processed < WALL_CHUNK do
+			local part = table.remove(Walls.Queue)
+			processed = processed + 1
+			if part and part.Parent and not Walls.Parts[part] then
+				pcall(wallTrack, part)
+			end
+		end
+	end
+
 	local camera = workspace.CurrentCamera
-	if camera and Fov.Enabled and not isScoped() then
+	if not camera then return end
+	if Fov.Enabled then
 		if Fov.Original == nil then Fov.Original = camera.FieldOfView end
-		if math.abs(camera.FieldOfView - Fov.Value) > 0.05 then
+		if not isScoped() and math.abs(camera.FieldOfView - Fov.Value) > 0.1 then
 			camera.FieldOfView = Fov.Value
 		end
+	elseif Fov.Original and not isScoped() then
+		camera.FieldOfView = Fov.Original
+		Fov.Original = nil
 	end
 end)
 
@@ -2749,21 +2772,21 @@ bind(UserInputService.InputBegan, function(input, processed)
 		if Walls.Rebinding then
 			Walls.Rebinding = false
 			if input.KeyCode ~= Enum.KeyCode.Escape then Walls.Key = input.KeyCode end
-			wallPaint()
+			paintBinds()
 			Persist.queue()
 			return
 		end
 		if Jump.Rebinding then
 			Jump.Rebinding = false
 			if input.KeyCode ~= Enum.KeyCode.Escape then Jump.Key = input.KeyCode end
-			jumpPaint()
+			paintBinds()
 			Persist.queue()
 			return
 		end
 		if Aim.Rebinding then
 			Aim.Rebinding = false
 			if input.KeyCode ~= Enum.KeyCode.Escape then Aim.Key = input.KeyCode end
-			aimPaint()
+			paintBinds()
 			Persist.queue()
 			return
 		end
@@ -2819,9 +2842,9 @@ function gui:Unload()
 	pcall(wallRestore)
 	pcall(smokeSet, false)
 	pcall(flashSet, false)
-	pcall(jumpDetach)
 	pcall(airClear)
-	pcall(fpsRestore)
+	pcall(jumpClear)
+	pcall(fpsSet, false)
 	local camera = workspace.CurrentCamera
 	if camera and Fov.Original then camera.FieldOfView = Fov.Original end
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
