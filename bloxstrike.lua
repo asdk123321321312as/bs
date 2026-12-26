@@ -1,14 +1,14 @@
---[[  KittenScript for Blox Strike  ·  v3
-      FOV · FPS Boost · Smoke · Anti-Flash · ESP · BunnyHop · Skins
+--[[  KittenScript for Blox Strike  ·  v4
+      ESP · FOV · Smoke · Anti-Flash · FPS Boost · BunnyHop · Skins
       Toggle menu: RightShift
 
-      Изменения v3:
-        - убран Aimbot
-        - убраны прозрачные стены (Transparency на тысячах партов)
-        - smoke и flash держатся принудительно каждый кадр
-        - новый ESP по игрокам (Drawing + фолбэк на фреймы)
-        - слой обхода античита: отложенная инициализация, порционная запись,
-          read-only режим, watchдог по фризам, безопасные хуки
+      v4 — анти-детект слой (BAC-8512):
+        - хуки ставятся лениво, только при включении фичи
+        - обёртки через newcclosure, имена под движок
+        - без мусора в getgenv, ScreenGui назван незаметно
+        - дым/флеш через родные объекты и CancelFlash
+        - лог действий: видно, что было включено перед киком
+        - режим "без хуков", стелс-профиль, переустановка после респавна
 ]]
 
 local Players = game:GetService("Players")
@@ -21,10 +21,11 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local LocalPlayer = Players.LocalPlayer
-local env = (getgenv and getgenv()) or shared
 
-if env.KittenScript and type(env.KittenScript.Unload) == "function" then
-	pcall(function() env.KittenScript:Unload() end)
+local GKEY = "GameClient"
+local env = (getgenv and getgenv()) or shared
+if env[GKEY] and type(env[GKEY].Unload) == "function" then
+	pcall(function() env[GKEY]:Unload() end)
 end
 
 ---------------------------------------------------------------------------
@@ -44,6 +45,7 @@ local C = {
 	Off        = Color3.fromRGB(240, 215, 226),
 	White      = Color3.fromRGB(255, 255, 255),
 	Lock       = Color3.fromRGB(96, 226, 132),
+	Warn       = Color3.fromRGB(255, 176, 92),
 }
 
 local clamp = math.clamp
@@ -85,41 +87,55 @@ local function stroke(obj, color, thickness, trans)
 	}, obj)
 end
 
+-- C-замыкание, чтобы наши функции не выглядели Lua-функциями из чужого скрипта
+local function closure(fn)
+	if type(newcclosure) == "function" then
+		local ok, wrapped = pcall(newcclosure, fn)
+		if ok and type(wrapped) == "function" then return wrapped end
+	end
+	return fn
+end
+
 local Persist = { autosave = true, queue = function() end }
 
 ---------------------------------------------------------------------------
--- Слой обхода античита
---   Идея: игра кикает за резкие пачки изменений и за правку модулей
---   до того, как клиент дочитал свои ресурсы. Поэтому всё тяжёлое
---   откладывается до полной загрузки, идёт порциями и под pcall.
+-- Лог действий (чтобы видеть, что было включено перед киком)
+---------------------------------------------------------------------------
+local Log = { Lines = {}, Label = nil, Max = 9 }
+
+function Log.add(text)
+	local stamp = os.date("%H:%M:%S")
+	table.insert(Log.Lines, 1, stamp .. "  " .. tostring(text))
+	while #Log.Lines > Log.Max do table.remove(Log.Lines) end
+	if Log.Label then
+		Log.Label.Text = table.concat(Log.Lines, "\n")
+	end
+end
+
+---------------------------------------------------------------------------
+-- Анти-детект слой
 ---------------------------------------------------------------------------
 local AC = {
-	SafeMode    = true,   -- отложенный старт + порционная запись
-	Spread      = 180,    -- сколько инстансов за один проход
-	Delay       = 2.0,    -- пауза после загрузки перед инициализацией
-	Lighting    = true,   -- разрешить правки Lighting
-	Terrain     = false,  -- разрешить правки Terrain
-	Materials   = false,  -- менять материалы партов (тяжело)
-	Ready       = false,
-	Stalls      = 0,
-	LastBeat    = 0,
-	ToggleSafe  = nil,
+	SafeMode     = true,
+	Spread       = 180,
+	Delay        = 2.0,
+	NoHooks      = false,
+	RespawnDelay = 1.2,
+	Lighting     = true,
+	Terrain      = false,
+	Settings     = false,   -- UserSettings / settings() — самые палевные
+	Ready        = false,
+	Stalls       = 0,
+	LastBeat     = 0,
+	FlashMod     = nil,
 }
-
-local function safeCall(fn, ...)
-	local ok, a, b, c = pcall(fn, ...)
-	if ok then return a, b, c end
-	return nil
-end
 
 local function waitLoaded()
 	local guard = 0
 	while guard < 900 do
 		if game:IsLoaded() then
 			local pg = LocalPlayer:FindFirstChild("PlayerGui")
-			if pg and pg:FindFirstChild("MainGui") then
-				return true
-			end
+			if pg and pg:FindFirstChild("MainGui") then return true end
 		end
 		guard = guard + 1
 		task.wait(0.1)
@@ -127,21 +143,18 @@ local function waitLoaded()
 	return false
 end
 
-local function batch(list, size, fn)
-	size = size or AC.Spread
-	local total = #list
-	local index = 1
-	while index <= total do
-		local last = math.min(index + size - 1, total)
-		for i = index, last do
-			pcall(fn, list[i])
-		end
-		index = last + 1
-		if AC.SafeMode then task.wait() end
-	end
+local function elevate(fn)
+	local previous
+	pcall(function()
+		if type(getthreadidentity) == "function" then previous = getthreadidentity()
+		elseif type(getidentity) == "function" then previous = getidentity() end
+	end)
+	pcall(function() setthreadidentity(2) end)
+	local ok, result = pcall(fn)
+	if previous then pcall(function() setthreadidentity(previous) end) end
+	return ok, result
 end
 
--- Watchdog: если кадр подвисает, растягиваем порции и сообщаем
 bind(RunService.Heartbeat, function()
 	local now = os.clock()
 	if AC.LastBeat > 0 then
@@ -157,15 +170,15 @@ bind(RunService.Heartbeat, function()
 end)
 
 ---------------------------------------------------------------------------
--- ScreenGui
+-- ScreenGui (имя незаметное)
 ---------------------------------------------------------------------------
 local gui = { Toggled = true }
 local screen = create("ScreenGui", {
-	Name = "KittenScript",
+	Name = "_HUD",
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	DisplayOrder = 9999,
+	DisplayOrder = 40,
 }, LocalPlayer:WaitForChild("PlayerGui"))
 
 ---------------------------------------------------------------------------
@@ -320,13 +333,13 @@ create("TextLabel", {
 
 create("TextLabel", {
 	Position = UDim2.fromOffset(23, 34),
-	Size = UDim2.new(0, 280, 0, 14),
+	Size = UDim2.new(0, 300, 0, 14),
 	BackgroundTransparency = 1,
 	Font = Enum.Font.Gotham,
 	TextSize = 10,
 	TextColor3 = C.Dim,
 	TextXAlignment = Enum.TextXAlignment.Left,
-	Text = "blox strike   ·   RightShift",
+	Text = "blox strike   ·   v4   ·   RightShift",
 	ZIndex = 32,
 }, header)
 
@@ -386,8 +399,8 @@ local sidebar = create("Frame", {
 	ZIndex = 31,
 }, main)
 corner(sidebar, 14)
-create("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
-create("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, sidebar)
+create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
+create("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7) }, sidebar)
 
 local content = create("Frame", {
 	Position = UDim2.fromOffset(178, 72),
@@ -425,7 +438,7 @@ end
 
 local function addTab(name, iconText)
 	local btn = create("TextButton", {
-		Size = UDim2.new(1, 0, 0, 38),
+		Size = UDim2.new(1, 0, 0, 34),
 		BackgroundColor3 = C.Panel,
 		BackgroundTransparency = 0.25,
 		AutoButtonColor = false,
@@ -433,11 +446,11 @@ local function addTab(name, iconText)
 		ZIndex = 32,
 	}, sidebar)
 	btn.LayoutOrder = #sidebar:GetChildren()
-	corner(btn, 11)
+	corner(btn, 10)
 
 	local bar = create("Frame", {
-		Size = UDim2.new(0, 3, 1, -18),
-		Position = UDim2.fromOffset(0, 9),
+		Size = UDim2.new(0, 3, 1, -16),
+		Position = UDim2.fromOffset(0, 8),
 		BackgroundColor3 = C.Accent,
 		BorderSizePixel = 0,
 		BackgroundTransparency = 1,
@@ -446,11 +459,11 @@ local function addTab(name, iconText)
 	corner(bar, 2)
 
 	local icon = create("TextLabel", {
-		Position = UDim2.fromOffset(13, 0),
-		Size = UDim2.fromOffset(14, 38),
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.fromOffset(14, 34),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold,
-		TextSize = 12,
+		TextSize = 11,
 		TextColor3 = C.Dim,
 		TextTransparency = 0.35,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -459,11 +472,11 @@ local function addTab(name, iconText)
 	}, btn)
 
 	local label = create("TextLabel", {
-		Position = UDim2.fromOffset(33, 0),
-		Size = UDim2.new(1, -39, 1, 0),
+		Position = UDim2.fromOffset(31, 0),
+		Size = UDim2.new(1, -37, 1, 0),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
+		TextSize = 11,
 		TextColor3 = C.Dim,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = name,
@@ -489,7 +502,7 @@ local function addTab(name, iconText)
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ZIndex = 32,
 	}, group)
-	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+	create("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
 	create("UIPadding", { PaddingRight = UDim.new(0, 12), PaddingBottom = UDim.new(0, 16) }, scroll)
 
 	btn.MouseButton1Click:Connect(function() switchTab(name) end)
@@ -505,8 +518,9 @@ local function addTab(name, iconText)
 end
 
 local visualPage = addTab("Visuals", "◈")
-local movePage = addTab("Movement", "⇅")
 local espPage = addTab("Players", "✧")
+local movePage = addTab("Movement", "⇅")
+local bypassPage = addTab("Bypass", "⛨")
 local skinPage = addTab("Skins", "✦")
 local configPage = addTab("Config", "⌘")
 
@@ -515,13 +529,28 @@ local configPage = addTab("Config", "⌘")
 ---------------------------------------------------------------------------
 local function section(parent, text)
 	return create("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 20),
+		Size = UDim2.new(1, 0, 0, 18),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold,
 		TextSize = 10,
 		TextColor3 = C.AccentDeep,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = string.upper(text),
+		ZIndex = 33,
+	}, parent)
+end
+
+local function hint(parent, text)
+	return create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		TextSize = 10,
+		TextColor3 = C.Dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextWrapped = true,
+		Text = text,
 		ZIndex = 33,
 	}, parent)
 end
@@ -540,13 +569,13 @@ local function row(parent, height)
 end
 
 local function makeToggle(parent, text, default, callback)
-	local r = row(parent, 38)
+	local r = row(parent, 36)
 	create("TextLabel", {
 		Position = UDim2.fromOffset(14, 0),
 		Size = UDim2.new(1, -70, 1, 0),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
+		TextSize = 11,
 		TextColor3 = C.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = text,
@@ -589,13 +618,13 @@ local function makeToggle(parent, text, default, callback)
 end
 
 local function makeSlider(parent, text, min, max, default, suffix, callback)
-	local r = row(parent, 50)
+	local r = row(parent, 48)
 	create("TextLabel", {
-		Position = UDim2.fromOffset(14, 8),
-		Size = UDim2.new(1, -72, 0, 16),
+		Position = UDim2.fromOffset(14, 7),
+		Size = UDim2.new(1, -72, 0, 15),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
+		TextSize = 11,
 		TextColor3 = C.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = text,
@@ -603,11 +632,11 @@ local function makeSlider(parent, text, min, max, default, suffix, callback)
 	}, r)
 	local valueLabel = create("TextLabel", {
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -13, 8, 0),
-		Size = UDim2.fromOffset(62, 16),
+		Position = UDim2.new(1, -13, 7, 0),
+		Size = UDim2.fromOffset(62, 15),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold,
-		TextSize = 12,
+		TextSize = 11,
 		TextColor3 = C.AccentDeep,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Text = tostring(default) .. (suffix or ""),
@@ -615,7 +644,7 @@ local function makeSlider(parent, text, min, max, default, suffix, callback)
 	}, r)
 
 	local track = create("Frame", {
-		Position = UDim2.fromOffset(14, 36),
+		Position = UDim2.fromOffset(14, 34),
 		Size = UDim2.new(1, -28, 0, 5),
 		BackgroundColor3 = C.Off,
 		BorderSizePixel = 0,
@@ -676,13 +705,13 @@ end
 local openPopups = {}
 local function makeDropdown(parent, text, options, default, callback)
 	local title = tostring(text or "")
-	local r = row(parent, 38)
+	local r = row(parent, 36)
 	local label = create("TextLabel", {
 		Position = UDim2.fromOffset(14, 0),
 		Size = UDim2.new(1, -42, 1, 0),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
+		TextSize = 11,
 		TextColor3 = C.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -800,16 +829,21 @@ local function makeDropdown(parent, text, options, default, callback)
 	}
 end
 
-local function makeButton(parent, text, callback)
-	local r = row(parent, 34)
-	r.BackgroundColor3 = C.Accent
-	r.BackgroundTransparency = 0.08
+local function makeButton(parent, text, callback, muted)
+	local r = row(parent, 32)
+	if muted then
+		r.BackgroundColor3 = C.Panel
+		r.BackgroundTransparency = 0.1
+	else
+		r.BackgroundColor3 = C.Accent
+		r.BackgroundTransparency = 0.08
+	end
 	local l = create("TextLabel", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold,
-		TextSize = 12,
-		TextColor3 = C.White,
+		TextSize = 11,
+		TextColor3 = muted and C.AccentDeep or C.White,
 		Text = text,
 		ZIndex = 34,
 	}, r)
@@ -825,7 +859,7 @@ local function makeButton(parent, text, callback)
 end
 
 local function makeSearch(parent, placeholder, onChanged)
-	local r = row(parent, 32)
+	local r = row(parent, 30)
 	local box = create("TextBox", {
 		Position = UDim2.fromOffset(12, 0),
 		Size = UDim2.new(1, -24, 1, 0),
@@ -847,13 +881,13 @@ local function makeSearch(parent, placeholder, onChanged)
 end
 
 local function makeColor(parent, text, default, callback)
-	local r = row(parent, 38)
+	local r = row(parent, 36)
 	create("TextLabel", {
 		Position = UDim2.fromOffset(14, 0),
 		Size = UDim2.new(1, -70, 1, 0),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
+		TextSize = 11,
 		TextColor3 = C.Text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = text,
@@ -901,7 +935,7 @@ local function makeColor(parent, text, default, callback)
 		local pos = r.AbsolutePosition - main.AbsolutePosition
 		local width = 210
 		local x = math.clamp(pos.X, 8, math.max(8, main.AbsoluteSize.X - width - 8))
-		local popupH = 178
+		local popupH = 176
 		local y = pos.Y + r.AbsoluteSize.Y + 5
 		if y + popupH > main.AbsoluteSize.Y - 8 then
 			y = math.max(8, pos.Y - popupH - 5)
@@ -949,7 +983,7 @@ end
 
 local function makeSubTabs(host, names)
 	local bar = create("Frame", {
-		Size = UDim2.new(1, -12, 0, 30),
+		Size = UDim2.new(1, -12, 0, 28),
 		BackgroundColor3 = C.Panel,
 		BackgroundTransparency = 0.35,
 		BorderSizePixel = 0,
@@ -965,8 +999,8 @@ local function makeSubTabs(host, names)
 	create("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, bar)
 
 	local hostArea = create("Frame", {
-		Position = UDim2.fromOffset(0, 36),
-		Size = UDim2.new(1, 0, 1, -36),
+		Position = UDim2.fromOffset(0, 34),
+		Size = UDim2.new(1, 0, 1, -34),
 		BackgroundTransparency = 1,
 		ClipsDescendants = true,
 		ZIndex = 33,
@@ -1028,7 +1062,7 @@ local function makeSubTabs(host, names)
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 			ZIndex = 34,
 		}, page)
-		create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+		create("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
 		create("UIPadding", { PaddingRight = UDim.new(0, 12), PaddingBottom = UDim.new(0, 16) }, scroll)
 
 		b.MouseButton1Click:Connect(function() show(name) end)
@@ -1040,25 +1074,65 @@ local function makeSubTabs(host, names)
 end
 
 ---------------------------------------------------------------------------
--- FOV
+-- Хелперы персонажа
 ---------------------------------------------------------------------------
-local Fov = { Enabled = false, Value = 90, Original = nil }
-local fovToggle, fovSlider
-local scopeRef = nil
+local ROOT_NAMES = { "HumanoidRootPart", "Root", "RootPart", "Hips", "Torso", "UpperTorso", "LowerTorso" }
+
+local function rootOf(character)
+	if not character then return nil end
+	if character.PrimaryPart then return character.PrimaryPart end
+	for _, name in ipairs(ROOT_NAMES) do
+		local part = character:FindFirstChild(name)
+		if part and part:IsA("BasePart") then return part end
+	end
+	return nil
+end
+
+local function humanoidOf(character)
+	return character and character:FindFirstChildOfClass("Humanoid") or nil
+end
+
+local function healthOf(character)
+	local value = character:GetAttribute("Health")
+	if type(value) == "number" then return value end
+	local hum = humanoidOf(character)
+	return hum and hum.Health or 0
+end
+
+local function maxHealthOf(character)
+	local value = character:GetAttribute("MaxHealth")
+	if type(value) == "number" and value > 0 then return value end
+	local hum = humanoidOf(character)
+	return hum and hum.MaxHealth or 100
+end
+
+local function isAlly(character)
+	local myChar = LocalPlayer.Character
+	if not myChar or not character then return false end
+	local myTeam = LocalPlayer:GetAttribute("Team")
+	if myTeam ~= nil then
+		local other = character:GetAttribute("Team")
+		if other ~= nil then return other == myTeam end
+	end
+	local mine = myChar:FindFirstChild("CharacterArmor")
+	local mineVest = mine ~= nil and mine:FindFirstChild("VestDetails") ~= nil
+	local armor = character:FindFirstChild("CharacterArmor")
+	local vest = armor ~= nil and armor:FindFirstChild("VestDetails") ~= nil
+	return mineVest == vest
+end
 
 local function isScoped()
 	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
 	if not playerGui then return false end
-	if scopeRef and scopeRef.Parent then
-		return scopeRef.Visible == true
-	end
 	local ok, scope = pcall(function() return playerGui.MainGui.Gameplay.Middle.SniperScope end)
-	if ok and scope then
-		scopeRef = scope
-		return scope.Visible == true
-	end
-	return false
+	return ok and scope and scope.Visible == true
 end
+
+---------------------------------------------------------------------------
+-- FOV
+---------------------------------------------------------------------------
+local Fov = { Enabled = false, Value = 90, Original = nil }
+local fovToggle, fovSlider
 
 do
 	section(visualPage, "Камера")
@@ -1067,8 +1141,10 @@ do
 		local camera = workspace.CurrentCamera
 		if v then
 			if camera and not isScoped() then Fov.Original = camera.FieldOfView end
+			Log.add("FOV вкл (" .. tostring(Fov.Value) .. ")")
 		elseif camera and Fov.Original then
 			camera.FieldOfView = Fov.Original
+			Log.add("FOV выкл")
 		end
 		Persist.queue()
 	end)
@@ -1076,6 +1152,7 @@ do
 		Fov.Value = v
 		Persist.queue()
 	end)
+	hint(visualPage, "FOV пишется в камеру каждый кадр. Если кикает именно на нём — оставь выключенным.")
 
 	bind(RunService.RenderStepped, function()
 		local camera = workspace.CurrentCamera
@@ -1089,11 +1166,11 @@ do
 end
 
 ---------------------------------------------------------------------------
--- FPS boost (с отключаемыми тяжёлыми правками)
+-- FPS Boost
 ---------------------------------------------------------------------------
 local Fps = {
 	Enabled = false, Store = nil, Toggle = nil, Token = 0, Watcher = nil,
-	OptLight = true, OptTerrain = false, OptShadow = true, OptFx = true, OptMat = false,
+	OptLight = true, OptShadow = true, OptFx = true, OptFar = false,
 }
 
 local function fpsStrip(inst, store)
@@ -1101,10 +1178,6 @@ local function fpsStrip(inst, store)
 		if Fps.OptShadow and inst.CastShadow then
 			store.casts[inst] = true
 			inst.CastShadow = false
-		end
-		if Fps.OptMat and inst.Material ~= Enum.Material.SmoothPlastic then
-			store.mats[inst] = inst.Material
-			inst.Material = Enum.Material.SmoothPlastic
 		end
 	elseif inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
 		or inst:IsA("Smoke") or inst:IsA("Fire") then
@@ -1159,8 +1232,6 @@ function Fps.apply()
 		end
 		pcall(function() Lighting.EnvironmentDiffuseScale = 0 end)
 		pcall(function() Lighting.EnvironmentSpecularScale = 0 end)
-		pcall(function() Lighting.FogEnd = 420 end)
-		pcall(function() Lighting.FogStart = 60 end)
 	end
 	if AC.Terrain then
 		pcall(function() workspace.Terrain.Decoration = false end)
@@ -1168,23 +1239,25 @@ function Fps.apply()
 		pcall(function() workspace.Terrain.WaterWaveSpeed = 0 end)
 		pcall(function() workspace.GlobalWind = Vector3.zero end)
 	end
-	pcall(function()
-		local ugs = UserSettings():GetService("UserGameSettings")
-		store.quality = ugs.SavedQualityLevel
-		ugs.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
-	end)
-	pcall(function()
-		local rendering = settings().Rendering
-		store.detail = rendering.MeshPartDetailLevel
-		rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
-	end)
+	if AC.Settings then
+		pcall(function()
+			local ugs = UserSettings():GetService("UserGameSettings")
+			store.quality = ugs.SavedQualityLevel
+			ugs.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+		end)
+		pcall(function()
+			local rendering = settings().Rendering
+			store.detail = rendering.MeshPartDetailLevel
+			rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+		end)
+	end
 	local camera = workspace.CurrentCamera
-	if camera then
+	if camera and Fps.OptFar then
 		store.far = camera.FarPlane
-		pcall(function() camera.FarPlane = 450 end)
+		pcall(function() camera.FarPlane = 500 end)
 	end
 	local folder = Instance.new("Folder")
-	folder.Name = "KittenBoostSky"
+	folder.Name = "SkyCache"
 	folder.Parent = Lighting
 	store.skyFolder = folder
 	Fps.Store = store
@@ -1216,9 +1289,7 @@ function Fps.restore()
 	end
 	for obj, data in next, store.atmosphere do
 		if obj and obj.Parent then
-			pcall(function()
-				obj.Density = data.Density obj.Haze = data.Haze obj.Glare = data.Glare
-			end)
+			pcall(function() obj.Density = data.Density obj.Haze = data.Haze obj.Glare = data.Glare end)
 		end
 	end
 	for obj, enabled in next, store.clouds do
@@ -1226,9 +1297,6 @@ function Fps.restore()
 	end
 	for part in next, store.casts do
 		if part and part.Parent then pcall(function() part.CastShadow = true end) end
-	end
-	for part, material in next, store.mats do
-		if part and part.Parent then pcall(function() part.Material = material end) end
 	end
 	for emitter in next, store.emitters do
 		if emitter and emitter.Parent then pcall(function() emitter.Enabled = true end) end
@@ -1244,24 +1312,18 @@ function Fps.restore()
 	pcall(function() Lighting.ShadowSoftness = store.softness end)
 	pcall(function() Lighting.EnvironmentDiffuseScale = store.diffuse end)
 	pcall(function() Lighting.EnvironmentSpecularScale = store.specular end)
-	pcall(function() Lighting.FogStart = store.fogStart end)
-	pcall(function() Lighting.FogEnd = store.fogEnd end)
 	pcall(function() workspace.Terrain.Decoration = store.decoration end)
 	pcall(function() workspace.Terrain.WaterWaveSize = store.waveSize end)
 	pcall(function() workspace.Terrain.WaterWaveSpeed = store.waveSpeed end)
 	pcall(function() workspace.GlobalWind = store.wind end)
 	if store.quality then
-		pcall(function()
-			UserSettings():GetService("UserGameSettings").SavedQualityLevel = store.quality
-		end)
+		pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel = store.quality end)
 	end
 	if store.detail then
 		pcall(function() settings().Rendering.MeshPartDetailLevel = store.detail end)
 	end
 	local camera = workspace.CurrentCamera
-	if camera and store.far then
-		pcall(function() camera.FarPlane = store.far end)
-	end
+	if camera and store.far then pcall(function() camera.FarPlane = store.far end) end
 end
 
 function Fps.set(state)
@@ -1269,36 +1331,15 @@ function Fps.set(state)
 	Fps.Enabled = state
 	if Fps.Toggle and Fps.Toggle:Get() ~= state then Fps.Toggle:Set(state) end
 	if state then
+		Log.add("FPS Boost вкл")
 		Fps.apply()
 		if not Fps.Watcher then
 			Fps.Watcher = workspace.DescendantAdded:Connect(function(desc)
 				if Fps.Enabled and Fps.Store then pcall(fpsStrip, desc, Fps.Store) end
 			end)
 		end
-		Fps.Token = Fps.Token + 1
-		local token = Fps.Token
-		task.spawn(function()
-			while Fps.Enabled and Fps.Token == token do
-				task.wait(1)
-				if not Fps.Enabled or Fps.Token ~= token then break end
-				if AC.Lighting then
-					pcall(function() Lighting.GlobalShadows = false end)
-					for _, obj in ipairs(Lighting:GetChildren()) do
-						if obj:IsA("PostEffect") and obj.Enabled then
-							obj.Enabled = false
-						elseif obj:IsA("Atmosphere") and obj.Density ~= 0 then
-							obj.Density = 0 obj.Haze = 0 obj.Glare = 0
-						end
-					end
-				end
-				if AC.Terrain then pcall(function() workspace.Terrain.Decoration = false end) end
-				local camera = workspace.CurrentCamera
-				if camera and camera.FarPlane > 450 then
-					pcall(function() camera.FarPlane = 450 end)
-				end
-			end
-		end)
 	else
+		Log.add("FPS Boost выкл")
 		if Fps.Watcher then
 			pcall(function() Fps.Watcher:Disconnect() end)
 			Fps.Watcher = nil
@@ -1310,25 +1351,23 @@ end
 
 do
 	section(visualPage, "Производительность")
-	Fps.Toggle = makeToggle(visualPage, "FPS Boost", false, function(v)
-		Fps.set(v)
-	end)
+	Fps.Toggle = makeToggle(visualPage, "FPS Boost", false, function(v) Fps.set(v) end)
 	makeToggle(visualPage, "· правки Lighting", true, function(v) Fps.OptLight = v end)
-	makeToggle(visualPage, "· правки Terrain", false, function(v) Fps.OptTerrain = v; AC.Terrain = v end)
 	makeToggle(visualPage, "· снимать тени", true, function(v) Fps.OptShadow = v end)
 	makeToggle(visualPage, "· глушить эффекты", true, function(v) Fps.OptFx = v end)
-	makeToggle(visualPage, "· менять материалы (тяжело)", false, function(v) Fps.OptMat = v end)
+	makeToggle(visualPage, "· дальняя плоскость", false, function(v) Fps.OptFar = v end)
+	hint(visualPage, "Terrain и настройки движка включаются в Bypass — они самые палевные.")
 end
 
 ---------------------------------------------------------------------------
--- Дым (удержание каждый тик + поиск по текстурам)
+-- Дым
 ---------------------------------------------------------------------------
 local Smoke = {
 	Enabled = false, Parts = {}, Emitters = {}, Guis = {},
-	Watcher = nil, Token = 0, Scan = 0, Toggle = nil, Busy = false,
+	Watcher = nil, Scan = 0, Toggle = nil, Busy = false,
 }
 
-local SMOKE_PATTERNS = { "smoke", "дым", "smokegas", "smokegrenade", "smoke_grenade" }
+local SMOKE_PATTERNS = { "voxelsmoke", "smoke", "дым", "smokegas", "smokegrenade" }
 local SMOKE_TEXTURES = { "smoke", "dust", "fog", "cloud" }
 
 local function smokeNameMatch(name)
@@ -1369,7 +1408,7 @@ function Smoke.strip(inst)
 			if inst.Enabled then Smoke.Emitters[inst] = true inst.Enabled = false end
 		end
 	elseif inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Beam") or inst:IsA("Trail") then
-		if inst.Enabled then Smoke.Emitters[inst] = true inst.Enabled = false end
+		if inst.Enabled and smokeInScope(inst) then Smoke.Emitters[inst] = true inst.Enabled = false end
 	elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
 		if inst.Enabled and smokeInScope(inst) then Smoke.Guis[inst] = true inst.Enabled = false end
 	end
@@ -1394,7 +1433,6 @@ function Smoke.apply()
 	end)
 end
 
--- принудительное удержание: игра возвращает прозрачность и включает партиклы
 local smokeTick = 0
 bind(RunService.Heartbeat, function()
 	if not Smoke.Enabled then return end
@@ -1425,7 +1463,6 @@ end)
 
 function Smoke.restore()
 	Smoke.Scan = Smoke.Scan + 1
-	Smoke.Token = Smoke.Token + 1
 	for part, transparency in next, Smoke.Parts do
 		if part and part.Parent then
 			pcall(function()
@@ -1457,6 +1494,7 @@ function Smoke.set(state)
 		Smoke.Busy = false
 	end
 	if state then
+		Log.add("Smoke вкл")
 		if not Smoke.Watcher then
 			Smoke.Watcher = workspace.DescendantAdded:Connect(function(desc)
 				if not Smoke.Enabled then return end
@@ -1469,78 +1507,96 @@ function Smoke.set(state)
 		end
 		Smoke.apply()
 	else
+		Log.add("Smoke выкл")
 		Smoke.restore()
 	end
 	Persist.queue()
 end
 
 ---------------------------------------------------------------------------
--- Анти-флеш (удержание каждый кадр)
+-- Анти-флеш (родной CancelFlash + удержание)
 ---------------------------------------------------------------------------
 local Flash = {
 	Enabled = false, Frames = {}, Effects = {}, Watcher = nil, LightWatcher = nil,
-	Toggle = nil, Busy = false,
+	Toggle = nil, Busy = false, LastCancel = 0, Native = true,
 }
 
-local FLASH_PATTERNS = { "flash", "blind", "whiteout", "stun" }
+local FLASH_GUIS = { "flashbangeffect", "flashscreenshot", "flashbang", "flash" }
+local FLASH_EFFECTS = { "flashbangcolorcorrection", "flashbang", "flash" }
 
-local function flashMatch(name)
+local function flashNameMatch(name, list)
 	local low = string.lower(tostring(name or ""))
-	if string.find(low, "flashlight", 1, true) then return false end
-	for _, pattern in ipairs(FLASH_PATTERNS) do
+	for _, pattern in ipairs(list) do
 		if string.find(low, pattern, 1, true) then return true end
 	end
 	return false
 end
 
-local function whiteish(color)
-	return (color.R + color.G + color.B) / 3 > 0.86
+local function flashActive()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if pg then
+		for _, n in ipairs(FLASH_GUIS) do
+			local obj = pg:FindFirstChild(n, true)
+			if obj and obj:IsA("ScreenGui") and obj.Enabled then return true end
+		end
+	end
+	local cc = Lighting:FindFirstChild("FlashbangColorCorrection")
+	if cc and cc:IsA("ColorCorrectionEffect") and cc.Enabled and cc.Brightness > 0.05 then
+		return true
+	end
+	return false
+end
+
+local function findFlashModule()
+	if AC.FlashMod then return AC.FlashMod end
+	local components = ReplicatedStorage:FindFirstChild("Components")
+	local common = components and components:FindFirstChild("Common")
+	local vfx = common and common:FindFirstChild("VFXLibary")
+	local mod = vfx and vfx:FindFirstChild("FlashEffect")
+	if mod then
+		local ok, lib = pcall(require, mod)
+		if ok and type(lib) == "table" and type(lib.CancelFlash) == "function" then
+			AC.FlashMod = lib
+			return lib
+		end
+	end
+	return nil
 end
 
 function Flash.strip(inst)
 	if inst:IsA("GuiObject") then
 		if inst:IsDescendantOf(screen) then return end
-		if flashMatch(inst.Name) then
+		if flashNameMatch(inst.Name, FLASH_GUIS) then
 			Flash.Frames[inst] = true
 			pcall(function()
 				if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then inst.ImageTransparency = 1 end
 				inst.BackgroundTransparency = 1
 			end)
-			return
-		end
-		local fullscreen = inst.Size.X.Scale >= 0.75 and inst.Size.Y.Scale >= 0.75
-		if fullscreen and whiteish(inst.BackgroundColor3) and inst.BackgroundTransparency < 0.75 then
-			Flash.Frames[inst] = true
-			pcall(function() inst.BackgroundTransparency = 1 end)
-		elseif fullscreen and (inst:IsA("ImageLabel") or inst:IsA("ImageButton"))
-			and inst.ImageTransparency < 0.75 then
-			Flash.Frames[inst] = true
-			pcall(function() inst.ImageTransparency = 1 end)
 		end
 	elseif inst:IsA("ColorCorrectionEffect") then
-		Flash.Effects[inst] = { Enabled = inst.Enabled, Brightness = inst.Brightness }
-		pcall(function()
-			inst.Enabled = false
-			inst.Brightness = 0
-		end)
+		if flashNameMatch(inst.Name, FLASH_EFFECTS) then
+			Flash.Effects[inst] = { Enabled = inst.Enabled, Brightness = inst.Brightness }
+			pcall(function() inst.Enabled = false inst.Brightness = 0 end)
+		end
 	end
 end
 
 function Flash.scan()
-	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-	if playerGui then
-		for _, inst in ipairs(playerGui:GetDescendants()) do
-			if inst:IsA("GuiObject") then pcall(Flash.strip, inst) end
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if pg then
+		for _, inst in ipairs(pg:GetDescendants()) do
+			if inst:IsA("GuiObject") or inst:IsA("ColorCorrectionEffect") then
+				pcall(Flash.strip, inst)
+			end
 		end
 	end
 	for _, inst in ipairs(Lighting:GetChildren()) do
-		if inst:IsA("ColorCorrectionEffect") and flashMatch(inst.Name) then
+		if inst:IsA("ColorCorrectionEffect") and flashNameMatch(inst.Name, FLASH_EFFECTS) then
 			pcall(Flash.strip, inst)
 		end
 	end
 end
 
--- удержание: игра включает эффект обратно каждый раз, когда бросают флешку
 bind(RunService.RenderStepped, function()
 	if not Flash.Enabled then return end
 	for obj in next, Flash.Frames do
@@ -1563,6 +1619,16 @@ bind(RunService.RenderStepped, function()
 			Flash.Effects[effect] = nil
 		end
 	end
+end)
+
+bind(RunService.Heartbeat, function()
+	if not (Flash.Enabled and Flash.Native) then return end
+	local now = os.clock()
+	if now - Flash.LastCancel < 0.15 then return end
+	if not flashActive() then return end
+	Flash.LastCancel = now
+	local lib = findFlashModule()
+	if lib then elevate(lib.CancelFlash) end
 end)
 
 function Flash.restore()
@@ -1595,10 +1661,11 @@ function Flash.set(state)
 		Flash.Busy = false
 	end
 	if state then
+		Log.add("Flash вкл")
 		if not Flash.Watcher then
-			local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-			if playerGui then
-				Flash.Watcher = playerGui.DescendantAdded:Connect(function(desc)
+			local pg = LocalPlayer:FindFirstChild("PlayerGui")
+			if pg then
+				Flash.Watcher = pg.DescendantAdded:Connect(function(desc)
 					if not Flash.Enabled then return end
 					task.defer(function()
 						if Flash.Enabled then pcall(Flash.strip, desc) end
@@ -1618,6 +1685,7 @@ function Flash.set(state)
 		end
 		Flash.scan()
 	else
+		Log.add("Flash выкл")
 		Flash.restore()
 	end
 	Persist.queue()
@@ -1631,41 +1699,11 @@ do
 	Flash.Toggle = makeToggle(visualPage, "Анти-флеш", false, function(v)
 		if not Flash.Busy then Flash.set(v) end
 	end)
-end
-
----------------------------------------------------------------------------
--- Хелперы персонажа
----------------------------------------------------------------------------
-local ROOT_NAMES = { "HumanoidRootPart", "Root", "RootPart", "Hips", "Torso", "UpperTorso", "LowerTorso" }
-
-local function rootOf(character)
-	if not character then return nil end
-	if character.PrimaryPart then return character.PrimaryPart end
-	for _, name in ipairs(ROOT_NAMES) do
-		local part = character:FindFirstChild(name)
-		if part and part:IsA("BasePart") then return part end
-	end
-	return nil
-end
-
-local function humanoidOf(character)
-	return character and character:FindFirstChildOfClass("Humanoid") or nil
-end
-
-local function isAlly(character)
-	local myChar = LocalPlayer.Character
-	if not myChar or not character then return false end
-	local myTeam = LocalPlayer:GetAttribute("Team") or LocalPlayer:GetAttribute("TeamId")
-	if myTeam ~= nil then
-		local player = Players:GetPlayerFromCharacter(character)
-		local otherTeam = player and (player:GetAttribute("Team") or player:GetAttribute("TeamId"))
-		if otherTeam ~= nil then return otherTeam == myTeam end
-	end
-	local mine = myChar:FindFirstChild("CharacterArmor")
-	local mineVest = mine ~= nil and mine:FindFirstChild("VestDetails") ~= nil
-	local armor = character:FindFirstChild("CharacterArmor")
-	local vest = armor ~= nil and armor:FindFirstChild("VestDetails") ~= nil
-	return mineVest == vest
+	makeToggle(visualPage, "· через CancelFlash игры", true, function(v)
+		Flash.Native = v
+		Persist.queue()
+	end)
+	hint(visualPage, "CancelFlash — родной вызов игры, самый безопасный путь. Прозрачность держится как страховка.")
 end
 
 ---------------------------------------------------------------------------
@@ -1675,7 +1713,7 @@ local Esp = {
 	Enabled = false, Box = true, Name = true, Health = true, Distance = true,
 	Skeleton = false, TeamCheck = true, MaxDist = 700, Thickness = 1,
 	Enemy = Color3.fromRGB(255, 92, 132), Ally = Color3.fromRGB(96, 226, 132),
-	Cache = {}, Toggle = nil, Frames = {}, FramesGui = nil, HasDrawing = false,
+	Cache = {}, Toggle = nil, HasDrawing = false, FramesGui = nil,
 }
 
 do
@@ -1689,17 +1727,13 @@ end
 
 if not Esp.HasDrawing then
 	Esp.FramesGui = create("ScreenGui", {
-		Name = "KittenEsp",
+		Name = "_HUD2",
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		DisplayOrder = 9998,
+		DisplayOrder = 39,
 	}, LocalPlayer:WaitForChild("PlayerGui"))
 end
-
-local espParams = RaycastParams.new()
-espParams.FilterType = Enum.RaycastFilterType.Exclude
-espParams.IgnoreWater = true
 
 local function newDraw(kind)
 	local ok, obj = pcall(function() return Drawing.new(kind) end)
@@ -1708,13 +1742,9 @@ local function newDraw(kind)
 end
 
 local function buildDrawingVisual()
-	local v = {}
+	local v = { Lines = {} }
 	v.Box = newDraw("Square")
-	if v.Box then
-		v.Box.Thickness = 1
-		v.Box.Filled = false
-		v.Box.Visible = false
-	end
+	if v.Box then v.Box.Thickness = 1 v.Box.Filled = false v.Box.Visible = false end
 	v.HealthBg = newDraw("Square")
 	if v.HealthBg then
 		v.HealthBg.Filled = true
@@ -1722,114 +1752,69 @@ local function buildDrawingVisual()
 		v.HealthBg.Visible = false
 	end
 	v.Health = newDraw("Square")
-	if v.Health then
-		v.Health.Filled = true
-		v.Health.Visible = false
-	end
+	if v.Health then v.Health.Filled = true v.Health.Visible = false end
 	v.Name = newDraw("Text")
 	if v.Name then
-		v.Name.Size = 13
-		v.Name.Center = true
-		v.Name.Outline = true
-		v.Name.OutlineColor = Color3.fromRGB(20, 10, 16)
-		v.Name.Visible = false
+		v.Name.Size = 13 v.Name.Center = true v.Name.Outline = true
+		v.Name.OutlineColor = Color3.fromRGB(20, 10, 16) v.Name.Visible = false
 	end
 	v.Dist = newDraw("Text")
 	if v.Dist then
-		v.Dist.Size = 12
-		v.Dist.Center = true
-		v.Dist.Outline = true
-		v.Dist.OutlineColor = Color3.fromRGB(20, 10, 16)
-		v.Dist.Visible = false
+		v.Dist.Size = 12 v.Dist.Center = true v.Dist.Outline = true
+		v.Dist.OutlineColor = Color3.fromRGB(20, 10, 16) v.Dist.Visible = false
 	end
-	v.Lines = {}
 	for i = 1, 10 do
 		local l = newDraw("Line")
-		if l then
-			l.Thickness = 1
-			l.Visible = false
-			v.Lines[i] = l
-		end
+		if l then l.Thickness = 1 l.Visible = false v.Lines[i] = l end
 	end
 	return v
 end
 
 local function buildFrameVisual()
 	local v = { Frames = true }
-	local box = create("Frame", {
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Visible = false,
-		ZIndex = 2,
-	}, Esp.FramesGui)
+	local box = create("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 2 }, Esp.FramesGui)
 	stroke(box, Esp.Enemy, 1, 0)
 	v.Box = box
-	local nameLabel = create("TextLabel", {
-		BackgroundTransparency = 1,
-		Font = Enum.Font.GothamBold,
-		TextSize = 13,
-		TextColor3 = Esp.Enemy,
-		TextStrokeTransparency = 0.2,
+	v.Name = create("TextLabel", {
+		BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13,
+		TextColor3 = Esp.Enemy, TextStrokeTransparency = 0.2, TextStrokeColor3 = Color3.fromRGB(20, 10, 16),
+		Size = UDim2.new(0, 160, 0, 14), Visible = false, ZIndex = 3,
+	}, Esp.FramesGui)
+	v.Dist = create("TextLabel", {
+		BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 12,
+		TextColor3 = Color3.fromRGB(255, 240, 246), TextStrokeTransparency = 0.2,
 		TextStrokeColor3 = Color3.fromRGB(20, 10, 16),
-		Size = UDim2.new(0, 160, 0, 14),
-		Visible = false,
-		ZIndex = 3,
+		Size = UDim2.new(0, 120, 0, 13), Visible = false, ZIndex = 3,
 	}, Esp.FramesGui)
-	v.Name = nameLabel
-	local distLabel = create("TextLabel", {
-		BackgroundTransparency = 1,
-		Font = Enum.Font.Gotham,
-		TextSize = 12,
-		TextColor3 = Color3.fromRGB(255, 240, 246),
-		TextStrokeTransparency = 0.2,
-		TextStrokeColor3 = Color3.fromRGB(20, 10, 16),
-		Size = UDim2.new(0, 120, 0, 13),
-		Visible = false,
-		ZIndex = 3,
-	}, Esp.FramesGui)
-	v.Dist = distLabel
-	local health = create("Frame", {
-		BackgroundColor3 = Esp.Ally,
-		BorderSizePixel = 0,
-		Visible = false,
-		ZIndex = 3,
-	}, Esp.FramesGui)
-	v.Health = health
+	v.Health = create("Frame", { BackgroundColor3 = Esp.Ally, BorderSizePixel = 0, Visible = false, ZIndex = 3 }, Esp.FramesGui)
 	return v
 end
 
 local function hideVisual(v)
 	if not v then return end
 	if v.Frames then
-		if v.Box then v.Box.Visible = false end
-		if v.Name then v.Name.Visible = false end
-		if v.Dist then v.Dist.Visible = false end
-		if v.Health then v.Health.Visible = false end
-	else
-		if v.Box then v.Box.Visible = false end
-		if v.HealthBg then v.HealthBg.Visible = false end
-		if v.Health then v.Health.Visible = false end
-		if v.Name then v.Name.Visible = false end
-		if v.Dist then v.Dist.Visible = false end
-		if v.Lines then
-			for _, l in ipairs(v.Lines) do l.Visible = false end
+		for _, o in ipairs({ v.Box, v.Name, v.Dist, v.Health }) do
+			if o then o.Visible = false end
 		end
+	else
+		for _, o in ipairs({ v.Box, v.HealthBg, v.Health, v.Name, v.Dist }) do
+			if o then o.Visible = false end
+		end
+		for _, l in ipairs(v.Lines) do l.Visible = false end
 	end
 end
 
 local function destroyVisual(v)
 	if not v then return end
 	if v.Frames then
-		for _, obj in ipairs({ v.Box, v.Name, v.Dist, v.Health }) do
-			if obj then pcall(function() obj:Destroy() end) end
+		for _, o in ipairs({ v.Box, v.Name, v.Dist, v.Health }) do
+			if o then pcall(function() o:Destroy() end) end
 		end
 	else
-		for _, obj in ipairs({ v.Box, v.HealthBg, v.Health, v.Name, v.Dist }) do
-			if obj then pcall(function() obj:Remove() end) end
+		for _, o in ipairs({ v.Box, v.HealthBg, v.Health, v.Name, v.Dist }) do
+			if o then pcall(function() o:Remove() end) end
 		end
-		if v.Lines then
-			for _, l in ipairs(v.Lines) do pcall(function() l:Remove() end) end
-		end
+		for _, l in ipairs(v.Lines) do pcall(function() l:Remove() end) end
 	end
 end
 
@@ -1839,7 +1824,6 @@ local SKELETON_PAIRS = {
 	{ "UpperTorso", "LowerTorso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" },
 	{ "LowerTorso", "LeftUpperLeg" }, { "LowerTorso", "RightUpperLeg" },
 	{ "Torso", "Left Leg" }, { "Torso", "Right Leg" },
-	{ "LeftUpperLeg", "LeftLowerLeg" }, { "RightUpperLeg", "RightLowerLeg" },
 }
 
 local function espVisualFor(character)
@@ -1856,22 +1840,24 @@ local function espRender()
 	local chars = workspace:FindFirstChild("Characters")
 	if not chars then return end
 
-	local viewport = camera.ViewportSize
 	local origin = camera.CFrame.Position
-	local me = LocalPlayer.Character
-	local ignore = { camera }
-	if me then ignore[#ignore + 1] = me end
-	espParams.FilterDescendantsInstances = ignore
-
 	local alive = {}
 
 	for _, character in ipairs(chars:GetChildren()) do
 		local player = Players:GetPlayerFromCharacter(character)
-		if player and player ~= LocalPlayer and character:GetAttribute("Dead") ~= true then
+		local isPlayerChar = player ~= nil and player ~= LocalPlayer
+		if not isPlayerChar and character:GetAttribute("CharacterType") == "PlayerCustomCharacter" then
+			local owner = character:GetAttribute("Owner") or character:GetAttribute("Player")
+			isPlayerChar = type(owner) == "number" or owner ~= nil
+		end
+
+		if isPlayerChar
+			and character:GetAttribute("Dead") ~= true
+			and character:GetAttribute("IsSpectating") ~= true then
 			local head = character:FindFirstChild("Head")
 			local root = rootOf(character)
-			local humanoid = humanoidOf(character)
-			if head and head:IsA("BasePart") and root and humanoid and humanoid.Health > 0 then
+			local hp = healthOf(character)
+			if head and head:IsA("BasePart") and root and hp > 0 then
 				local dist = (root.Position - origin).Magnitude
 				if dist <= Esp.MaxDist and not (Esp.TeamCheck and isAlly(character)) then
 					local headScreen, headOn = camera:WorldToViewportPoint(head.Position)
@@ -1881,9 +1867,10 @@ local function espRender()
 						if height > 6 then
 							alive[character] = true
 							local color = (Esp.TeamCheck and isAlly(character)) and Esp.Ally or Esp.Enemy
-							local width = math.clamp(height * 0.45, 8, 220)
+							local width = clamp(height * 0.45, 8, 220)
 							local x = headScreen.X - width * 0.5
 							local y = headScreen.Y
+							local label = player and (player.DisplayName ~= "" and player.DisplayName or player.Name) or "bot"
 							local v = espVisualFor(character)
 
 							if v.Frames then
@@ -1896,28 +1883,22 @@ local function espRender()
 								else
 									v.Box.Visible = false
 								end
+								v.Name.Visible = Esp.Name
 								if Esp.Name then
-									v.Name.Visible = true
-									v.Name.Text = player.DisplayName ~= "" and player.DisplayName or player.Name
+									v.Name.Text = label
 									v.Name.TextColor3 = color
 									v.Name.Position = UDim2.fromOffset(x + width * 0.5 - 80, y - 15)
-								else
-									v.Name.Visible = false
 								end
+								v.Dist.Visible = Esp.Distance
 								if Esp.Distance then
-									v.Dist.Visible = true
 									v.Dist.Text = string.format("%d m", math.floor(dist))
 									v.Dist.Position = UDim2.fromOffset(x + width * 0.5 - 60, y + height + 2)
-								else
-									v.Dist.Visible = false
 								end
+								v.Health.Visible = Esp.Health
 								if Esp.Health then
-									v.Health.Visible = true
 									v.Health.Position = UDim2.fromOffset(x - 5, y)
-									v.Health.Size = UDim2.fromOffset(3, height * clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1))
+									v.Health.Size = UDim2.fromOffset(3, height * clamp(hp / maxHealthOf(character), 0, 1))
 									v.Health.BackgroundColor3 = color
-								else
-									v.Health.Visible = false
 								end
 							else
 								if Esp.Box and v.Box then
@@ -1931,7 +1912,7 @@ local function espRender()
 								end
 								if Esp.Name and v.Name then
 									v.Name.Visible = true
-									v.Name.Text = player.DisplayName ~= "" and player.DisplayName or player.Name
+									v.Name.Text = label
 									v.Name.Color = color
 									v.Name.Position = Vector2.new(headScreen.X, y - 15)
 								elseif v.Name then
@@ -1946,7 +1927,7 @@ local function espRender()
 									v.Dist.Visible = false
 								end
 								if Esp.Health and v.Health and v.HealthBg then
-									local ratio = clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+									local ratio = clamp(hp / maxHealthOf(character), 0, 1)
 									local barH = height * ratio
 									v.HealthBg.Visible = true
 									v.HealthBg.Position = Vector2.new(x - 6, y)
@@ -1984,9 +1965,7 @@ local function espRender()
 											index = index + 1
 										end
 									end
-									for i = index, #v.Lines do
-										v.Lines[i].Visible = false
-									end
+									for i = index, #v.Lines do v.Lines[i].Visible = false end
 								elseif v.Lines then
 									for _, l in ipairs(v.Lines) do l.Visible = false end
 								end
@@ -2010,19 +1989,18 @@ local function espRender()
 end
 
 bind(RunService.RenderStepped, function()
-	if not Esp.Enabled then return end
-	if not AC.Ready then return end
-	local ok, err = pcall(espRender)
-	if not ok then
-		-- не спамим: тихо, ESP просто пропустит кадр
-	end
+	if not (Esp.Enabled and AC.Ready) then return end
+	pcall(espRender)
 end)
 
 function Esp.set(state)
 	state = state and true or false
 	Esp.Enabled = state
 	if Esp.Toggle and Esp.Toggle:Get() ~= state then Esp.Toggle:Set(state) end
-	if not state then
+	if state then
+		Log.add("ESP вкл")
+	else
+		Log.add("ESP выкл")
 		for character, v in pairs(Esp.Cache) do
 			destroyVisual(v)
 			Esp.Cache[character] = nil
@@ -2045,20 +2023,22 @@ do
 	makeSlider(espPage, "Толщина линий", 1, 4, 1, "px", function(v) Esp.Thickness = v Persist.queue() end)
 	makeColor(espPage, "Цвет врагов", Color3.fromRGB(255, 92, 132), function(c) Esp.Enemy = c Persist.queue() end)
 	makeColor(espPage, "Цвет союзников", Color3.fromRGB(96, 226, 132), function(c) Esp.Ally = c Persist.queue() end)
-	section(espPage, "Инфо")
+	section(espPage, "Обслуживание")
 	makeButton(espPage, "Сбросить отрисовку", function()
 		for character, v in pairs(Esp.Cache) do
 			destroyVisual(v)
 			Esp.Cache[character] = nil
 		end
 		table.clear(Esp.Cache)
-	end)
+		Log.add("ESP: отрисовка сброшена")
+	end, true)
+	hint(espPage, "ESP ничего не пишет в игру — только читает позиции и рисует поверх. Самый безопасный раздел.")
 end
 
 ---------------------------------------------------------------------------
--- BunnyHop
+-- BunnyHop (хук ставится только при включении)
 ---------------------------------------------------------------------------
-local Bhop = { Enabled = false, Mode = "Auto", Delay = 0, Hooked = false }
+local Bhop = { Enabled = false, Mode = "Auto", Delay = 0, Hooked = false, Installing = false }
 local BhopState = { Module = nil, Buttons = nil, Original = nil, Wrapper = nil, LastDown = false, GroundSince = nil }
 local bhopToggle, bhopModeDropdown
 
@@ -2074,6 +2054,7 @@ end
 
 local function installBhop()
 	if BhopState.Wrapper then return true end
+	if AC.NoHooks then return false end
 	local ok = pcall(function()
 		local classes = ReplicatedStorage:FindFirstChild("Classes")
 		local movement = ReplicatedStorage:FindFirstChild("MovementV2")
@@ -2083,7 +2064,7 @@ local function installBhop()
 		assert(type(module.SampleInput) == "function", "SampleInput missing")
 		BhopState.Module, BhopState.Buttons = module, buttons
 		BhopState.Original = module.SampleInput
-		BhopState.Wrapper = function(character, context, ...)
+		BhopState.Wrapper = closure(function(character, context, ...)
 			local input = BhopState.Original(character, context, ...)
 			if not input or type(input) ~= "table" then return input end
 			local success, result = pcall(function()
@@ -2119,21 +2100,19 @@ local function installBhop()
 			end)
 			if success then return result end
 			return input
-		end
+		end)
 		module.SampleInput = BhopState.Wrapper
 	end)
 	return ok
 end
 
-task.spawn(function()
-	for _ = 1, 240 do
-		if installBhop() then
-			Bhop.Hooked = true
-			return
-		end
-		task.wait(0.5)
+local function removeBhopHook()
+	if BhopState.Module and BhopState.Module.SampleInput == BhopState.Wrapper then
+		pcall(function() BhopState.Module.SampleInput = BhopState.Original end)
 	end
-end)
+	BhopState.Wrapper, BhopState.Original, BhopState.Module, BhopState.Buttons = nil, nil, nil, nil
+	Bhop.Hooked = false
+end
 
 bind(RunService.Heartbeat, function()
 	if not Bhop.Enabled or Bhop.Hooked then return end
@@ -2155,13 +2134,25 @@ do
 	section(movePage, "Auto BunnyHop")
 	bhopToggle = makeToggle(movePage, "Включить Auto BunnyHop", false, function(v)
 		Bhop.Enabled = v
-		if v and not Bhop.Hooked then notify("BHop", "Резервный режим — хук ещё не готов") end
+		Log.add("BHop " .. (v and "вкл" or "выкл"))
+		if v then
+			task.spawn(function()
+				for _ = 1, 40 do
+					if installBhop() then
+						Bhop.Hooked = true
+						return
+					end
+					task.wait(0.25)
+				end
+			end)
+		end
 		Persist.queue()
 	end)
 	bhopModeDropdown = makeDropdown(movePage, "Режим", { "Auto", "Hold" }, "Auto", function(v)
 		Bhop.Mode = v
 		Persist.queue()
 	end)
+	hint(movePage, "Хук не ставится при загрузке — только когда включишь тумблер. В режиме «без хуков» работает через Heartbeat.")
 end
 
 ---------------------------------------------------------------------------
@@ -2350,8 +2341,8 @@ local function ApplyGloves()
 end
 
 local function InitSkinHooks()
-	if not Skins.Supported or Skins.Hooked then return end
-	pcall(function()
+	if not Skins.Supported or Skins.Hooked or AC.NoHooks then return false end
+	local ok = pcall(function()
 		local db = ReplicatedStorage:FindFirstChild("Database")
 		local components = db and db:FindFirstChild("Components")
 		local libraries = components and components:FindFirstChild("Libraries")
@@ -2369,57 +2360,84 @@ local function InitSkinHooks()
 
 		local originalGetCameraModel = skinLib.GetCameraModel
 		Skins.Originals.GetCameraModel = originalGetCameraModel
-		skinLib.GetCameraModel = function(w, sk, ...)
+		skinLib.GetCameraModel = closure(function(w, sk, ...)
 			if Skins.KnifeEnabled and w and isBaseKnife(w) then
-				local ok, result = pcall(originalGetCameraModel, Skins.KnifeModel, Skins.Selections[Skins.KnifeModel] or "Vanilla", ...)
-				if ok and result then return result end
+				local done, result = pcall(originalGetCameraModel, Skins.KnifeModel, Skins.Selections[Skins.KnifeModel] or "Vanilla", ...)
+				if done and result then return result end
 			end
-			local ok, result = pcall(originalGetCameraModel, w, sk, ...)
-			if ok then return result end
+			local done, result = pcall(originalGetCameraModel, w, sk, ...)
+			if done then return result end
 			return nil
-		end
+		end)
 
 		local originalGetCharacterModel = skinLib.GetCharacterModel
 		Skins.Originals.GetCharacterModel = originalGetCharacterModel
-		skinLib.GetCharacterModel = function(w, sk, ...)
+		skinLib.GetCharacterModel = closure(function(w, sk, ...)
 			if Skins.KnifeEnabled and w and isBaseKnife(w) then
-				local ok, result = pcall(originalGetCharacterModel, Skins.KnifeModel, Skins.Selections[Skins.KnifeModel] or "Vanilla", ...)
-				if ok and result then return result end
+				local done, result = pcall(originalGetCharacterModel, Skins.KnifeModel, Skins.Selections[Skins.KnifeModel] or "Vanilla", ...)
+				if done and result then return result end
 			end
-			local ok, result = pcall(originalGetCharacterModel, w, sk, ...)
-			if ok then return result end
+			local done, result = pcall(originalGetCharacterModel, w, sk, ...)
+			if done then return result end
 			return nil
-		end
+		end)
 
 		local originalViewmodelNew = viewmodelLib.new
 		Skins.Originals.ViewmodelNew = originalViewmodelNew
-		viewmodelLib.new = function(viewmodelClass, w, sk, ...)
+		viewmodelLib.new = closure(function(viewmodelClass, w, sk, ...)
 			if Skins.KnifeEnabled and w and isBaseKnife(w) then
-				local ok, result = pcall(originalViewmodelNew, viewmodelClass, Skins.KnifeModel, Skins.Selections[Skins.KnifeModel] or "Vanilla", ...)
-				if ok and result then return result end
+				local done, result = pcall(originalViewmodelNew, viewmodelClass, Skins.KnifeModel, Skins.Selections[Skins.KnifeModel] or "Vanilla", ...)
+				if done and result then return result end
 			end
-			local ok, result = pcall(originalViewmodelNew, viewmodelClass, w, sk, ...)
-			if ok then return result end
+			local done, result = pcall(originalViewmodelNew, viewmodelClass, w, sk, ...)
+			if done then return result end
 			return nil
-		end
+		end)
 
 		if skinLib.GetGloves then
 			local originalGetGloves = skinLib.GetGloves
 			Skins.Originals.GetGloves = originalGetGloves
-			skinLib.GetGloves = function(g, sk)
+			skinLib.GetGloves = closure(function(g, sk)
 				if Skins.GloveEnabled and Skins.GloveModel then
 					local model = Skins.GloveModel
-					local ok, result = pcall(originalGetGloves, model, Skins.Gloves[model] or "Default")
-					if ok and result then return result end
+					local done, result = pcall(originalGetGloves, model, Skins.Gloves[model] or "Default")
+					if done and result then return result end
 				end
-				local ok, result = pcall(originalGetGloves, g, sk)
-				if ok then return result end
+				local done, result = pcall(originalGetGloves, g, sk)
+				if done then return result end
 				return nil
-			end
+			end)
 		end
 
 		Skins.Hooked = true
 	end)
+	return ok and Skins.Hooked
+end
+
+local function removeSkinHooks()
+	local skinLib, viewmodelLib = Skins.Modules.Skins, Skins.Modules.Viewmodel
+	if skinLib then
+		if Skins.Originals.GetCameraModel then skinLib.GetCameraModel = Skins.Originals.GetCameraModel end
+		if Skins.Originals.GetCharacterModel then skinLib.GetCharacterModel = Skins.Originals.GetCharacterModel end
+		if Skins.Originals.GetGloves then skinLib.GetGloves = Skins.Originals.GetGloves end
+	end
+	if viewmodelLib and Skins.Originals.ViewmodelNew then
+		viewmodelLib.new = Skins.Originals.ViewmodelNew
+	end
+	table.clear(Skins.Modules)
+	table.clear(Skins.Originals)
+	Skins.Hooked = false
+end
+
+local function ensureSkinHooks()
+	if Skins.Hooked or AC.NoHooks then return Skins.Hooked end
+	task.spawn(function()
+		for _ = 1, 40 do
+			if InitSkinHooks() then return end
+			task.wait(0.25)
+		end
+	end)
+	return false
 end
 
 local skinHandles, knifeHandles, gloveHandles, skinRows = {}, {}, {}, {}
@@ -2436,9 +2454,10 @@ do
 	if Skins.Root then
 		skinToggle = makeToggle(weaponPage, "Включить скины оружия", false, function(v)
 			Skins.Enabled = v
+			Log.add("Skins " .. (v and "вкл" or "выкл"))
 			if v then
+				ensureSkinHooks()
 				task.spawn(ApplySkin)
-				notify("Skins", "Скины оружия включены")
 			end
 			Persist.queue()
 		end)
@@ -2479,8 +2498,9 @@ do
 	if Skins.Supported then
 		knifeToggle = makeToggle(knifePage, "Включить смену ножей", false, function(v)
 			Skins.KnifeEnabled = v
+			Log.add("KnifeChanger " .. (v and "вкл" or "выкл"))
+			if v then ensureSkinHooks() end
 			UpdateInventoryNames()
-			if v then notify("Skins", "Смена ножей включена") end
 			Persist.queue()
 		end)
 		knifeModelDropdown = makeDropdown(knifePage, "Модель ножа", KNIFE_MODELS, Skins.KnifeModel, function(v)
@@ -2520,9 +2540,10 @@ do
 
 		gloveToggle = makeToggle(glovePage, "Включить смену перчаток", false, function(v)
 			Skins.GloveEnabled = v
+			Log.add("Gloves " .. (v and "вкл" or "выкл"))
 			if v then
+				ensureSkinHooks()
 				task.spawn(ApplyGloves)
-				notify("Skins", "Смена перчаток включена")
 			end
 			Persist.queue()
 		end)
@@ -2541,7 +2562,132 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Конфиг + античит-панель
+-- Bypass
+---------------------------------------------------------------------------
+do
+	section(bypassPage, "Профили")
+	makeButton(bypassPage, "Стелс-профиль (только ESP)", function()
+		pcall(function() Bhop.Enabled = false if bhopToggle then bhopToggle:Set(false) end end)
+		pcall(function() if skinToggle then skinToggle:Set(false) end end)
+		pcall(function() if knifeToggle then knifeToggle:Set(false) end end)
+		pcall(function() if gloveToggle then gloveToggle:Set(false) end end)
+		pcall(removeBhopHook)
+		pcall(removeSkinHooks)
+		pcall(function() Fps.set(false) end)
+		pcall(function() Fov.Enabled = false if fovToggle then fovToggle:Set(false) end end)
+		if Esp.Toggle and not Esp.Enabled then Esp.set(true) end
+		Log.add("Стелс-профиль")
+		notify("Bypass", "Только ESP, хуков нет")
+	end)
+	makeButton(bypassPage, "Снять все хуки", function()
+		pcall(removeBhopHook)
+		pcall(removeSkinHooks)
+		Log.add("Хуки сняты")
+		notify("Bypass", "Хуки модулей сняты")
+	end, true)
+	makeButton(bypassPage, "Полный сброс функций", function()
+		pcall(function() Smoke.set(false) end)
+		pcall(function() Flash.set(false) end)
+		pcall(function() Fps.set(false) end)
+		pcall(function() Esp.set(false) end)
+		pcall(function() Bhop.Enabled = false if bhopToggle then bhopToggle:Set(false) end end)
+		pcall(function() Fov.Enabled = false if fovToggle then fovToggle:Set(false) end end)
+		pcall(removeBhopHook)
+		pcall(removeSkinHooks)
+		local camera = workspace.CurrentCamera
+		if camera and Fov.Original then camera.FieldOfView = Fov.Original end
+		Log.add("Полный сброс")
+		notify("Bypass", "Все функции выключены")
+	end, true)
+
+	section(bypassPage, "Детект окружения")
+	makeToggle(bypassPage, "Без хуков модулей", false, function(v)
+		AC.NoHooks = v
+		Log.add("NoHooks " .. tostring(v))
+		if v then
+			pcall(removeBhopHook)
+			pcall(removeSkinHooks)
+		end
+		Persist.queue()
+	end)
+	makeToggle(bypassPage, "Правки Terrain", false, function(v)
+		AC.Terrain = v
+		Persist.queue()
+	end)
+	makeToggle(bypassPage, "Правки настроек движка", false, function(v)
+		AC.Settings = v
+		Log.add("EngineSettings " .. tostring(v))
+		Persist.queue()
+	end)
+	makeToggle(bypassPage, "Порционный старт", true, function(v)
+		AC.SafeMode = v
+		Persist.queue()
+	end)
+	makeSlider(bypassPage, "Пауза инициализации", 0, 8, 2, "с", function(v)
+		AC.Delay = v
+		Persist.queue()
+	end)
+	makeSlider(bypassPage, "Задержка после респавна", 0, 6, 1.2, "с", function(v)
+		AC.RespawnDelay = v
+		Persist.queue()
+	end)
+	makeSlider(bypassPage, "Размер порции", 40, 400, 180, "", function(v)
+		AC.Spread = v
+		Persist.queue()
+	end)
+
+	section(bypassPage, "Диагностика")
+	makeButton(bypassPage, "Проверить окружение", function()
+		local findings = {}
+		local genv = getgenv and getgenv()
+		if type(genv) == "table" then
+			local count = 0
+			for _ in pairs(genv) do count = count + 1 end
+			findings[#findings + 1] = "глобалы: " .. count
+		end
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			local unknown = 0
+			for _, child in ipairs(pg:GetChildren()) do
+				if child:IsA("ScreenGui") and child.Name ~= "MainGui" and child.Name ~= "_HUD" and child.Name ~= "_HUD2" then
+					unknown = unknown + 1
+				end
+			end
+			findings[#findings + 1] = "чужие GUI: " .. unknown
+		end
+		findings[#findings + 1] = "хук движения: " .. (Bhop.Hooked and "да" or "нет")
+		findings[#findings + 1] = "хук скинов: " .. (Skins.Hooked and "да" or "нет")
+		Log.add("Проверка: " .. table.concat(findings, ", "))
+	end, true)
+	hint(bypassPage, "Если кикает — включай по одной фиче и смотри лог. Первыми подозреваемые: скины и BHop, они ставят хуки в модули.")
+
+	section(bypassPage, "Журнал")
+	local logFrame = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 118),
+		BackgroundColor3 = C.Element,
+		BackgroundTransparency = 0.15,
+		BorderSizePixel = 0,
+		ZIndex = 33,
+	}, bypassPage)
+	corner(logFrame, 12)
+	stroke(logFrame, C.Stroke, 1, 0.6)
+	Log.Label = create("TextLabel", {
+		Position = UDim2.fromOffset(10, 8),
+		Size = UDim2.new(1, -20, 1, -16),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Code,
+		TextSize = 10,
+		TextColor3 = C.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		Text = "журнал пуст",
+		ZIndex = 34,
+	}, logFrame)
+end
+
+---------------------------------------------------------------------------
+-- Конфиг
 ---------------------------------------------------------------------------
 local CONFIG_DIR = "KittenScript/BloxStrike"
 local CONFIG_FILE = CONFIG_DIR .. "/config.json"
@@ -2564,16 +2710,15 @@ local function arrayToColor(t, fallback)
 end
 
 local function collectConfig()
-	local selections = {}
+	local selections, gloves = {}, {}
 	for weapon, sel in pairs(Skins.Selections) do
 		if type(sel) == "string" and sel ~= "" then selections[weapon] = sel end
 	end
-	local gloves = {}
 	for glove, sel in pairs(Skins.Gloves) do
 		if type(sel) == "string" and sel ~= "" then gloves[glove] = sel end
 	end
 	return {
-		version = 21,
+		version = 22,
 		skins = {
 			enabled = Skins.Enabled,
 			knifeEnabled = Skins.KnifeEnabled,
@@ -2590,12 +2735,12 @@ local function collectConfig()
 			bhopMode = Bhop.Mode,
 			fpsEnabled = Fps.Enabled,
 			fpsLight = Fps.OptLight,
-			fpsTerrain = Fps.OptTerrain,
 			fpsShadow = Fps.OptShadow,
 			fpsFx = Fps.OptFx,
-			fpsMat = Fps.OptMat,
+			fpsFar = Fps.OptFar,
 			smokeEnabled = Smoke.Enabled,
 			flashEnabled = Flash.Enabled,
+			flashNative = Flash.Native,
 			espEnabled = Esp.Enabled,
 			espBox = Esp.Box,
 			espName = Esp.Name,
@@ -2607,7 +2752,13 @@ local function collectConfig()
 			espThickness = Esp.Thickness,
 			espEnemy = colorToArray(Esp.Enemy),
 			espAlly = colorToArray(Esp.Ally),
+			noHooks = AC.NoHooks,
+			terrain = AC.Terrain,
+			engineSettings = AC.Settings,
 			safeMode = AC.SafeMode,
+			initDelay = AC.Delay,
+			respawnDelay = AC.RespawnDelay,
+			spread = AC.Spread,
 		},
 	}
 end
@@ -2654,7 +2805,6 @@ local function applyConfig(data)
 			if handle then pcall(function() handle:Set(sel) end) end
 		end
 	end
-
 	if type(s.knifeModel) == "string" and table.find(KNIFE_MODELS, s.knifeModel) then
 		Skins.KnifeModel = s.knifeModel
 		if knifeModelDropdown then pcall(function() knifeModelDropdown:Set(s.knifeModel) end) end
@@ -2664,22 +2814,24 @@ local function applyConfig(data)
 		pcall(function() gloveModelDropdown:Set(s.gloveModel) end)
 	end
 
-	if skinToggle then skinToggle:Set(s.enabled == true) end
-	if knifeToggle then knifeToggle:Set(s.knifeEnabled == true) end
-	if gloveToggle then gloveToggle:Set(s.gloveEnabled == true) end
-
 	local st = data.settings or {}
 	if type(st.safeMode) == "boolean" then AC.SafeMode = st.safeMode end
+	if type(st.noHooks) == "boolean" then AC.NoHooks = st.noHooks end
+	if type(st.terrain) == "boolean" then AC.Terrain = st.terrain end
+	if type(st.engineSettings) == "boolean" then AC.Settings = st.engineSettings end
+	if type(st.initDelay) == "number" then AC.Delay = clamp(st.initDelay, 0, 8) end
+	if type(st.respawnDelay) == "number" then AC.RespawnDelay = clamp(st.respawnDelay, 0, 6) end
+	if type(st.spread) == "number" then AC.Spread = clamp(st.spread, 40, 400) end
+
 	if type(st.fovValue) == "number" and fovSlider then fovSlider:Set(st.fovValue) end
 	if fovToggle then fovToggle:Set(st.fovEnabled == true) end
 	if type(st.bhopMode) == "string" and bhopModeDropdown then bhopModeDropdown:Set(st.bhopMode) end
 
 	Fps.OptLight = st.fpsLight ~= false
-	Fps.OptTerrain = st.fpsTerrain == true
 	Fps.OptShadow = st.fpsShadow ~= false
 	Fps.OptFx = st.fpsFx ~= false
-	Fps.OptMat = st.fpsMat == true
-	AC.Terrain = Fps.OptTerrain
+	Fps.OptFar = st.fpsFar == true
+	Flash.Native = st.flashNative ~= false
 
 	if Fps.Toggle then Fps.Toggle:Set(st.fpsEnabled == true) end
 	if Smoke.Toggle then Smoke.Toggle:Set(st.smokeEnabled == true) end
@@ -2696,6 +2848,11 @@ local function applyConfig(data)
 	Esp.Enemy = arrayToColor(st.espEnemy, Esp.Enemy)
 	Esp.Ally = arrayToColor(st.espAlly, Esp.Ally)
 	if Esp.Toggle then Esp.Toggle:Set(st.espEnabled == true) end
+
+	if skinToggle then skinToggle:Set(s.enabled == true) end
+	if knifeToggle then knifeToggle:Set(s.knifeEnabled == true) end
+	if gloveToggle then gloveToggle:Set(s.gloveEnabled == true) end
+	if bhopToggle then bhopToggle:Set(st.bhopEnabled == true) end
 
 	UpdateInventoryNames()
 	task.spawn(ApplySkin)
@@ -2728,6 +2885,7 @@ local function loadConfig(silent)
 		return false
 	end
 	applyConfig(data)
+	Log.add("Конфиг загружен")
 	if not silent then notify("Config", "Конфиг загружен") end
 	return true
 end
@@ -2772,49 +2930,27 @@ do
 	else
 		makeButton(configPage, "Reset All Skins", resetConfig)
 	end
-
-	section(configPage, "Античит")
-	makeToggle(configPage, "Безопасный режим (порции + отложенный старт)", true, function(v)
-		AC.SafeMode = v
-		Persist.queue()
-	end)
-	makeSlider(configPage, "Пауза инициализации", 0, 8, 2, "с", function(v)
-		AC.Delay = v
-		Persist.queue()
-	end)
-	makeSlider(configPage, "Размер порции", 40, 400, 180, "", function(v)
-		AC.Spread = v
-		Persist.queue()
-	end)
+	section(configPage, "Служебное")
 	makeButton(configPage, "Переустановить хуки", function()
 		task.spawn(function()
-			Bhop.Hooked = false
-			if BhopState.Module and BhopState.Module.SampleInput == BhopState.Wrapper then
-				BhopState.Module.SampleInput = BhopState.Original
-			end
-			BhopState.Wrapper, BhopState.Original, BhopState.Module, BhopState.Buttons = nil, nil, nil, nil
-			Skins.Hooked = false
-			for _ = 1, 40 do
-				if installBhop() then
-					Bhop.Hooked = true
-					break
+			pcall(removeBhopHook)
+			pcall(removeSkinHooks)
+			task.wait(0.4)
+			if Bhop.Enabled then
+				for _ = 1, 40 do
+					if installBhop() then Bhop.Hooked = true break end
+					task.wait(0.25)
 				end
-				task.wait(0.25)
 			end
-			InitSkinHooks()
-			notify("Bypass", Bhop.Hooked and "Хуки восстановлены" or "Хук движения не встал")
+			if Skins.Enabled or Skins.KnifeEnabled or Skins.GloveEnabled then
+				for _ = 1, 40 do
+					if InitSkinHooks() then break end
+					task.wait(0.25)
+				end
+			end
+			Log.add("Хуки переустановлены")
+			notify("Bypass", "Готово")
 		end)
-	end)
-	makeButton(configPage, "Сбросить все функции", function()
-		pcall(function() Smoke.set(false) end)
-		pcall(function() Flash.set(false) end)
-		pcall(function() Fps.set(false) end)
-		pcall(function() Esp.set(false) end)
-		pcall(function() Bhop.Enabled = false end)
-		pcall(function() Fov.Enabled = false end)
-		local camera = workspace.CurrentCamera
-		if camera and Fov.Original then camera.FieldOfView = Fov.Original end
-		notify("Bypass", "Все функции выключены")
 	end)
 end
 
@@ -2869,21 +3005,50 @@ bind(UserInputService.InputBegan, function(input, processed)
 end)
 
 ---------------------------------------------------------------------------
+-- Респавн: хуки и скины переустанавливаются с задержкой
+---------------------------------------------------------------------------
+bind(LocalPlayer.CharacterAdded, function()
+	task.delay(AC.RespawnDelay, function()
+		if Bhop.Enabled and not Bhop.Hooked and not AC.NoHooks then
+			for _ = 1, 30 do
+				if installBhop() then Bhop.Hooked = true break end
+				task.wait(0.25)
+			end
+		end
+		if Skins.Enabled or Skins.KnifeEnabled then task.spawn(ApplySkin) end
+		if Skins.GloveEnabled then task.spawn(ApplyGloves) end
+		if Smoke.Enabled then task.spawn(Smoke.apply) end
+		AC.FlashMod = nil
+	end)
+end)
+
+---------------------------------------------------------------------------
 -- Отложенная инициализация
 ---------------------------------------------------------------------------
 task.spawn(function()
 	local loaded = waitLoaded()
 	if AC.SafeMode then task.wait(AC.Delay) end
 	AC.Ready = true
-	if Skins.Supported then
-		InitSkinHooks()
-		task.wait()
-	end
 	if hasFs then
 		pcall(loadConfig, true)
 		task.wait()
 	end
-	notify("KittenScript", loaded and "Готово. RightShift — меню." or "Игра грузится долго, скрипт работает.")
+	if not AC.NoHooks and (Bhop.Enabled or Skins.Enabled or Skins.KnifeEnabled or Skins.GloveEnabled) then
+		if Bhop.Enabled then
+			for _ = 1, 40 do
+				if installBhop() then Bhop.Hooked = true break end
+				task.wait(0.25)
+			end
+		end
+		if Skins.Enabled or Skins.KnifeEnabled or Skins.GloveEnabled then
+			for _ = 1, 40 do
+				if InitSkinHooks() then break end
+				task.wait(0.25)
+			end
+		end
+	end
+	Log.add(loaded and "Инициализация завершена" or "Долгая загрузка, старт без ожидания")
+	notify("KittenScript", "Готово. RightShift — меню. Bypass — если кикает.")
 end)
 
 task.spawn(function()
@@ -2892,7 +3057,7 @@ task.spawn(function()
 			if Skins.Enabled or Skins.KnifeEnabled then ApplySkin() end
 			if Skins.GloveEnabled then ApplyGloves() end
 		end)
-		task.wait(0.5)
+		task.wait(0.6)
 	end
 end)
 
@@ -2901,19 +3066,8 @@ end)
 ---------------------------------------------------------------------------
 function gui:Unload()
 	pcall(saveConfig, true)
-	if BhopState.Module and BhopState.Module.SampleInput == BhopState.Wrapper then
-		BhopState.Module.SampleInput = BhopState.Original
-	end
-	local skinLib, viewmodelLib = Skins.Modules.Skins, Skins.Modules.Viewmodel
-	if skinLib then
-		if Skins.Originals.GetCameraModel then skinLib.GetCameraModel = Skins.Originals.GetCameraModel end
-		if Skins.Originals.GetCharacterModel then skinLib.GetCharacterModel = Skins.Originals.GetCharacterModel end
-		if Skins.Originals.GetGloves then skinLib.GetGloves = Skins.Originals.GetGloves end
-	end
-	if viewmodelLib and Skins.Originals.ViewmodelNew then
-		viewmodelLib.new = Skins.Originals.ViewmodelNew
-	end
-	pcall(WallsRestorePlaceholder)
+	pcall(removeBhopHook)
+	pcall(removeSkinHooks)
 	pcall(Smoke.restore)
 	pcall(Flash.restore)
 	pcall(Fps.restore)
@@ -2924,12 +3078,11 @@ function gui:Unload()
 	if camera and Fov.Original then camera.FieldOfView = Fov.Original end
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
 	screen:Destroy()
-	if env.KittenScript == gui then env.KittenScript = nil end
+	if env[GKEY] == gui then env[GKEY] = nil end
 end
 
-function WallsRestorePlaceholder() end
+env[GKEY] = gui
 
-env.KittenScript = gui
-
-switchTab("Visuals")
-notify("KittenScript", "Загрузка. RightShift — меню.")
+switchTab("Bypass")
+Log.add("Скрипт загружен")
+notify("KittenScript", "Загружено. Открой Bypass, если кикает.")
